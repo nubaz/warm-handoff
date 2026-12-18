@@ -9,7 +9,7 @@ On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from 
 ## When it acts
 
 - Six minutes before an idle session's one-hour cache expires, it writes the note. Nothing is added to the conversation.
-- When a session has been compacted twice and is nearly full again, it writes the note and says so. Your next message then goes to a clean context, along with the note. `/warm-handoff stay` keeps the session.
+- A session may be compacted twice. When the third compaction is due, it is put off, the answer under way finishes, and the note is written. Your next message then goes to a clean context, along with the note. `/warm-handoff stay` keeps the session and lets it compact.
 - `/warm-handoff` writes a note now and offers the clean context. Text after it says what the next session is for: `/warm-handoff finish the README, leave the tests`.
 
 It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
@@ -35,7 +35,13 @@ Merge this into `~/.claude/settings.json`, then start a new session:
 }
 ```
 
-`idleCompaction` is Claude Code's own answer to the same problem: it replaces a conversation of 200,000 tokens or more with a summary after about an hour away. With both on, you pay for two summaries. Keep the built-in one if you would rather stay in the same session and don't need a file.
+`idleCompaction` is Claude Code's own answer to the same problem, and with both on you pay for two summaries. See the next section before you choose.
+
+## Or use the built-in idle compaction
+
+Claude Code can compact a conversation you stepped away from, shortly before its cache expires. We compared its kind of summary with this mod's note on five real Opus 5.5 sessions, each cut at one point. A blind judge, also Opus 5.5, listed what the rest of the session turned out to need and looked for it in both texts. The note held 89% of it and the compaction summary 87%, which is no difference on five sessions. The note was better on commands, places and open questions, the summary on decisions and exact facts. The note's prompt now asks for exact facts more firmly; we have not measured that version.
+
+So the choice is about the rest. The built-in one needs no mod and stays in the same conversation, from 200,000 tokens by default and 100,000 at the lowest. This mod starts at 50,000, leaves a file that another session or agent can read, lets you choose when you come back, and replaces a third compaction with a clean context.
 
 If you also use cache-tax, its own question about a cold cache comes first, and this mod's second. To get this one first, add `"dependencies": ["cache-tax@claude-code-mods"]` to `.claude-plugin/plugin.json`: Claude Code runs a mod before the mods it depends on.
 
@@ -62,6 +68,7 @@ The order and the missing length cap come from [ctx-handoff](https://github.com/
 ## Limits
 
 - A computer asleep at the moment, or an app that closed the idle session to free memory, means no note.
+- If the model has no room above the compaction window (as on a 200,000-token model), the third compaction goes ahead and the move follows it.
 - Images can't be carried over. A message with an attachment goes to the old session.
 - On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.

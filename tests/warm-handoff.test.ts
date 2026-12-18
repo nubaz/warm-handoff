@@ -179,22 +179,19 @@ async function settle(w: { clock: { settle: () => Promise<void> } }) {
   await w.clock.settle()
 }
 
-test('after two compactions a full session gets a note, and the next message a clean context', async ($, on) => {
-  const w = world(on, { tokens: 330_000 })
+test('the third compaction is put off: a note after the turn, then a clean context', async ($, on) => {
+  const w = world(on, { tokens: 390_000 })
+  expect((await compact($)).messages?.length).toBe(1)
+  expect((await compact($, 'precompute')).messages?.length).toBe(1)
+  expect((await compact($, 'manual')).messages?.length).toBe(1)
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(0)
-  await compact($)
-  await compact($, 'precompute')
+  expect((await compact($, 'precompute')).skip).toContain('clean context')
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(0)
-  await compact($, 'manual')
-  w.tokens = 100_000
-  await turn($, w)
-  await settle(w)
-  expect(w.forks).toBe(0)
-  w.tokens = 330_000
+  expect((await compact($)).skip).toContain('clean context')
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(1)
@@ -207,23 +204,29 @@ test('after two compactions a full session gets a note, and the next message a c
   expect(w.submitted.at(-1)).toContain('next thing')
 })
 
-test('a third compaction inside a long turn ends the session too', async ($, on) => {
-  const w = world(on, { tokens: 60_000 })
-  for (let i = 0; i < 3; i++) await compact($)
+test('without room above the window the third compaction goes ahead, and the session still ends', async ($, on) => {
+  const w = world(on, { tokens: 850_000 })
+  for (let i = 0; i < 3; i++) expect((await compact($)).messages?.length).toBe(1)
+  w.tokens = 60_000
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(1)
 })
 
-test('running subagents and "stay" keep a full session', async ($, on) => {
-  const w = world(on, { tokens: 330_000, agents: ['running'] })
-  on('command.run', { command: 'warm-handoff' }, ($, e, next) => next(e))
-  for (let i = 0; i < 2; i++) await compact($)
+test('/compact typed by the person always runs', async ($, on) => {
+  world(on, { tokens: 390_000 })
+  for (let i = 0; i < 4; i++) expect((await compact($, 'manual')).messages?.length).toBe(1)
+})
+
+test('running subagents hold the move back, and "stay" calls it off', async ($, on) => {
+  const w = world(on, { tokens: 390_000, agents: ['running'] })
+  for (let i = 0; i < 3; i++) await compact($)
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(0)
   w.agents = []
   expect((await $.command.run({ command: 'warm-handoff', args: 'stay' })).text).toContain('stays')
+  expect((await compact($)).messages?.length).toBe(1)
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(0)

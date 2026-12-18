@@ -8,8 +8,9 @@
  *   - a few minutes before an idle session's cache expires. Coming back to the
  *     cold session, the person chooses: a clean context that starts from the
  *     note, or the old one at its price;
- *   - when a session that was already compacted `compactions` times is nearly
- *     full again. The next message then goes to a clean context;
+ *   - when a session already compacted `compactions` times is due for another.
+ *     That compaction is put off, the turn under way finishes, and the next
+ *     message goes to a clean context;
  *   - on /warm-handoff.
  *
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest.
@@ -24,9 +25,8 @@ const MIN = 60_000
 /** Under this much time left, a request may land on a cache already gone. */
 const TOO_LATE_MS = 45_000
 const FORK_TIMEOUT_MS = 5 * MIN
-/** The share of the compaction window from which a session counts as full. */
-const FULL = 0.8
-const DEFAULT_WINDOW = 400_000
+/** Up to this share of the model's own window a due compaction is put off. */
+const ROOM = 0.8
 /** Prompts a person sent; everything else goes through untouched. */
 const FROM_A_PERSON = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 
@@ -52,6 +52,8 @@ interface Run {
   timer: { cancel: () => void } | null
   busy: boolean
   stay: boolean
+  /** A compaction was put off: this session ends with the turn under way. */
+  due: boolean
   /** Counts turns, so a note finished after a new turn began is not taken for current. */
   turn: number
 }
@@ -104,24 +106,19 @@ async function due($: Engine, run: Run): Promise<void> {
   await write($, run, '', false)
 }
 
-/** The compaction window in force, as the settings name it. */
-async function windowOf($: Engine, home: string): Promise<number> {
-  const size = (await $.session.usage()).context.window
-  const named = await $.fs
-    .read(`${home}/.claude/settings.json`)
-    .then((json) => (JSON.parse(json as string) as { autoCompactWindow?: unknown }).autoCompactWindow)
-    .catch(() => undefined)
-  return Math.min(size, typeof named === 'number' ? named : DEFAULT_WINDOW)
+/** Whether a compaction that is due now should give way to a clean context. */
+async function leaving($: Engine, run: Run): Promise<boolean> {
+  if (run.stay || (await readCount($)) < run.compactions || !(await wanted($, run))) return false
+  const { tokens, window } = (await $.session.usage()).context
+  // The turn under way has to fit above the compaction window; where the model has no room for it, compact after all.
+  return (tokens ?? 0) < ROOM * window
 }
 
-/** A turn ended: a session compacted often enough and nearly full again gets its note now, while it is warm. */
+/** A turn ended in a session whose time is up: the note is written now, while the cache is warm. */
 async function leaveWhenFull($: Engine, run: Run): Promise<void> {
-  if (run.stay) return
   const count = await readCount($)
-  if (count < run.compactions || !(await wanted($, run))) return
-  const tokens = (await $.session.usage()).context.tokens ?? 0
-  // A long turn can pass the window and be compacted once more on its way: that session is past its time too.
-  if (count === run.compactions && tokens < FULL * (await windowOf($, (await $.env.get('HOME')) ?? ''))) return
+  // Past the allowed count, a compaction went ahead for want of room.
+  if (run.stay || (!run.due && count <= run.compactions) || !(await wanted($, run))) return
   // A clean context would cut off subagents still at work; the turn that takes their results asks again.
   const agents = await $.agent.list().catch(() => [])
   if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
@@ -196,6 +193,7 @@ async function continueFresh($: Engine, run: Run, path: string, text: string): P
     const box = await $.prompt.read().catch(() => null)
     if (text && box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
     run.stay = false
+    run.due = false
     await $.prompt.submit({ text: run.text.start(path, text), asUser: true })
   } catch (error) {
     $.ui.log(run.text.notOpened(String(error).slice(0, 120), path))
@@ -215,6 +213,7 @@ export const register: Register = (on, options) => {
     timer: null,
     busy: false,
     stay: false,
+    due: false,
     turn: 0,
   }
 
@@ -263,9 +262,14 @@ export const register: Register = (on, options) => {
   })
 
   on('session.compact', async ($, e, next) => {
-    const result = await next(e)
     // `precompute` only prepares a summary; the compaction that uses it comes as its own event.
-    if (!e.agentId && e.trigger !== 'precompute' && result.messages) {
+    const ahead = e.trigger === 'precompute'
+    if (!e.agentId && (ahead || e.trigger === 'auto') && (await leaving($, run))) {
+      if (!ahead) run.due = true
+      return { skip: run.text.putOff }
+    }
+    const result = await next(e)
+    if (!e.agentId && !ahead && result.messages) {
       const session = await $.session.id()
       await $.store.set(countKey(session), (await readCount($)) + 1)
     }

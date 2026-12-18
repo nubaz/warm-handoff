@@ -17,14 +17,14 @@ Answer with one Markdown document and nothing else, in the language the person u
 4. Verified: checks that were really run, with their results.
 5. Not verified: what was done without a check, and, apart from it, what was only discussed.
 6. Tried and dropped: each with the reason, so it is not tried again.
-7. Facts found: paths, names, numbers, ids, causes. Mark the uncertain ones.
+7. Facts found: paths, names, ids, causes, and exact numbers, prices, terms and settings. A text agreed on here that is in no file goes in word for word. Mark the uncertain ones.
 8. Tools and environment: full commands with their folder and variables, logins, hooks that block something and the way that works.
 9. Still running or loose: processes, sessions, uncommitted changes, temporary files.
 10. Decisions and their reasons.
 11. Next step: quote the person's latest request, then the one action that follows from it. If it is done, write that the next word is the person's.
 12. Questions waiting for the person: each with its background, the options, what each leads to, and your recommendation, so it can be answered without this conversation.
 
-Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.`
+Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Where the project keeps its own state or plan files, name them and say only what they do not hold yet. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.`
 }
 
 const EN = {
@@ -42,6 +42,7 @@ const EN = {
   cold: (tokens: string, share: string, time: string) =>
     `The cache is cold: an answer here writes about ${tokens} tokens again${share}. There is a note from ${time}. Where to go on?`,
   share: (percent: string) => `, about ${percent}% of the 5-hour limit`,
+  putOff: 'warm-handoff: the session moves to a clean context after this turn instead',
   full: (n: number) => `This session is full after ${n} compactions. A note is written, and your next message goes to a clean context. To stay: /warm-handoff stay`,
   moving: 'Going on in a clean context from the note.',
   start: (path: string, text: string) =>
@@ -64,6 +65,7 @@ const RU: typeof EN = {
   openNow: 'Передача записана. Продолжить сейчас в чистом контексте?',
   cold: (tokens, share, time) => `Кэш остыл: ответ здесь заново запишет около ${tokens} токенов${share}. Есть передача от ${time}. Где продолжить?`,
   share: (percent) => `, это около ${percent}% лимита 5h`,
+  putOff: 'warm-handoff: вместо сжатия сессия после этого ответа перейдёт в чистый контекст',
   full: (n) => `Сессия заполнена, сжатий уже было: ${n}. Передача записана, следующее сообщение уйдёт в чистый контекст. Остаться: /warm-handoff stay`,
   moving: 'Продолжаю в чистом контексте по передаче.',
   start: (path, text) =>
