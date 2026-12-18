@@ -1,48 +1,44 @@
 /**
  * warm-handoff: a Claude Code mod (function hooks).
  *
- * A session left alone for an hour loses its prompt cache, and the next message
- * pays to write the whole conversation into it again. A few minutes before that,
- * while the conversation still reads at the cached price, this mod forks one
- * request off it and saves the answer as a handoff note. The conversation
- * itself gets nothing added. Coming back to the cold session, the person
- * chooses: a clean context that starts from the note, or the old one at its price.
+ * Leaves a session while its prompt cache is warm, when reading the whole
+ * conversation is cheap. One request is forked off the conversation and its
+ * answer saved as a handoff note; the conversation itself gets nothing added.
+ * A note is written
+ *   - a few minutes before an idle session's cache expires. Coming back to the
+ *     cold session, the person chooses: a clean context that starts from the
+ *     note, or the old one at its price;
+ *   - when a session that was already compacted `compactions` times is nearly
+ *     full again. The next message then goes to a clean context;
+ *   - on /warm-handoff.
  *
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest.
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
  *          shape, so a tool that counts tokens from transcripts can read it too.
  */
 import type { EngineInterface as Engine, ModelForkResult, Register } from 'claude-code'
+import { notePrompt, textFor } from './text'
+import type { Text } from './text'
 
 const MIN = 60_000
 /** Under this much time left, a request may land on a cache already gone. */
 const TOO_LATE_MS = 45_000
-const CONTINUE = 'Чистый контекст по передаче'
-const HERE = 'Отправить сюда'
-/** Prompts a person sent; everything else goes through without a question. */
+const FORK_TIMEOUT_MS = 5 * MIN
+/** The share of the compaction window from which a session counts as full. */
+const FULL = 0.8
+const DEFAULT_WINDOW = 400_000
+/** Prompts a person sent; everything else goes through untouched. */
 const FROM_A_PERSON = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 
-export const NOTE_PROMPT = `The person has stepped away and this conversation's cache is about to expire. Do not continue the task and do not call tools. Answer with one Markdown document and nothing else: a handoff note from which a fresh session, seeing none of this conversation, can go on.
-
-Write it in the language the person uses here. Sections, leaving out any that would be empty:
-1. Goal: what the person wants and why, with their standing requirements in their own words.
-2. State: what is done and verified, what is done but unverified, what is running or waiting.
-3. Decisions: each one with its reason, and what was tried and rejected.
-4. Files and places: full paths, branches, commands and ids a successor needs, with a few words on each.
-5. Open: what is unfinished, and any question the person has not answered yet, quoted.
-6. Next step: the one thing to do first.
-7. Traps: what cost time here and would again.
-
-Point to files, commits and documents instead of retelling them. Leave out keys, passwords and personal data. State only what this conversation shows. Keep it under 900 words.`
-
-/** What is kept about one conversation, here and in the store. */
+/** The note written after a conversation's latest turn. */
 interface Mark {
-  /** The note, when one was written after the latest turn. */
-  path: string | null
+  path: string
   writtenAt: number
   /** When the cache goes cold, as last known. */
   expiresAt: number
   tokens: number
+  /** The session is full: the next message goes to a clean context without a question. */
+  full: boolean
 }
 
 interface Run {
@@ -50,26 +46,46 @@ interface Run {
   minTokens: number
   leadMs: number
   maxLimitPercent: number
+  compactions: number
   skipFolders: string[]
+  text: Text
   timer: { cancel: () => void } | null
   busy: boolean
+  stay: boolean
   /** Counts turns, so a note finished after a new turn began is not taken for current. */
   turn: number
 }
 
-const keyOf = (session: string) => `s:${session}`
+type Written = { path: string; says: string } | { path: null; says: string }
 
-async function readMark($: Engine, session: string): Promise<Mark | null> {
-  return ((await $.store.get(keyOf(session))) as Mark | undefined) ?? null
+const markKey = (session: string) => `s:${session}`
+const countKey = (session: string) => `c:${session}`
+
+async function readMark($: Engine): Promise<Mark | null> {
+  return ((await $.store.get(markKey(await $.session.id()))) as Mark | undefined) ?? null
 }
 
-/** Sets the timer for the note, from the engine's own expiry time. */
+async function readCount($: Engine): Promise<number> {
+  return ((await $.store.get(countKey(await $.session.id()))) as number | undefined) ?? 0
+}
+
+/** Whether automatic notes are wanted here at all: the switch, the folder, the limit, the size. */
+async function wanted($: Engine, run: Run): Promise<boolean> {
+  if (!run.enabled || run.busy) return false
+  const usage = await $.session.usage()
+  if ((usage.context.tokens ?? 0) < run.minTokens) return false
+  const window = usage.rateLimits.find((limit) => limit.kind === 'five_hour')
+  if (window && window.percentUsed >= run.maxLimitPercent) return false
+  const cwd = await $.session.cwd()
+  return !run.skipFolders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`))
+}
+
+/** Sets the timer for the idle note, from the engine's own expiry time. */
 async function arm($: Engine, run: Run): Promise<void> {
   run.timer?.cancel()
   run.timer = null
   if (!run.enabled) return
-  const usage = await $.session.usage()
-  const cache = usage.promptCache
+  const cache = (await $.session.usage()).promptCache
   // A five-minute cache would mean a note in every short pause.
   if (!cache?.expiresAt || cache.ttl !== '1h') return
   const left = cache.expiresAt - (await $.clock.now())
@@ -80,54 +96,73 @@ async function arm($: Engine, run: Run): Promise<void> {
 /** The timer fired: write the note if it is still wanted, or wait again if the cache was read meanwhile. */
 async function due($: Engine, run: Run): Promise<void> {
   run.timer = null
-  if (run.busy) return
-  const usage = await $.session.usage()
-  const now = await $.clock.now()
-  const left = (usage.promptCache?.expiresAt ?? 0) - now
+  const left = ((await $.session.usage()).promptCache?.expiresAt ?? 0) - (await $.clock.now())
   // The machine slept through the moment: the cache is gone, and a note now would cost what it is meant to save.
   if (left < TOO_LATE_MS) return
   if (left > run.leadMs + MIN / 2) return arm($, run)
-  if ((usage.context.tokens ?? 0) < run.minTokens) return
-  const window = usage.rateLimits.find((limit) => limit.kind === 'five_hour')
-  if (window && window.percentUsed >= run.maxLimitPercent) return
-  const cwd = await $.session.cwd()
-  if (run.skipFolders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`))) return
-  const mark = await readMark($, await $.session.id())
-  if (mark?.path) return
-  await write($, run)
+  if (!(await wanted($, run)) || (await readMark($))) return
+  await write($, run, '', false)
 }
 
-/** One forked request, its answer saved as the note. Says what happened. */
-async function write($: Engine, run: Run): Promise<string> {
+/** The compaction window in force, as the settings name it. */
+async function windowOf($: Engine, home: string): Promise<number> {
+  const size = (await $.session.usage()).context.window
+  const named = await $.fs
+    .read(`${home}/.claude/settings.json`)
+    .then((json) => (JSON.parse(json as string) as { autoCompactWindow?: unknown }).autoCompactWindow)
+    .catch(() => undefined)
+  return Math.min(size, typeof named === 'number' ? named : DEFAULT_WINDOW)
+}
+
+/** A turn ended: a session compacted often enough and nearly full again gets its note now, while it is warm. */
+async function leaveWhenFull($: Engine, run: Run): Promise<void> {
+  if (run.stay) return
+  const count = await readCount($)
+  if (count < run.compactions || !(await wanted($, run))) return
+  const tokens = (await $.session.usage()).context.tokens ?? 0
+  // A long turn can pass the window and be compacted once more on its way: that session is past its time too.
+  if (count === run.compactions && tokens < FULL * (await windowOf($, (await $.env.get('HOME')) ?? ''))) return
+  // A clean context would cut off subagents still at work; the turn that takes their results asks again.
+  const agents = await $.agent.list().catch(() => [])
+  if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
+  const turn = run.turn
+  const note = await write($, run, '', true)
+  if (note.path && run.turn === turn) $.ui.log(run.text.full(count))
+}
+
+/** One forked request, its answer saved as the note. */
+async function write($: Engine, run: Run, focus: string, full: boolean): Promise<Written> {
+  const none = (why: string): Written => ({ path: null, says: run.text.failed(why) })
   run.busy = true
   const turn = run.turn
   try {
     const session = await $.session.id()
     const before = await $.session.usage()
     const model = (await $.session.model()) ?? 'unknown'
-    const reply: ModelForkResult | null = await $.model.fork({ prompt: NOTE_PROMPT })
-    if (!reply?.isAnswered) return `no note: ${reply?.reason ?? 'no answer'}`
+    const started = await $.clock.now()
+    const prompt = notePrompt(new Date(started).toString().slice(0, 33), focus)
+    const reply: ModelForkResult | null | void = await Promise.race([$.model.fork({ prompt }), $.clock.sleep(FORK_TIMEOUT_MS)])
+    if (!reply) return none('timeout')
+    if (!reply.isAnswered) return none(reply.reason)
     const home = (await $.env.get('HOME')) ?? ''
     const at = await $.clock.now()
     await logSpend($, home, session, model, at, reply.usage)
     const { cache_read_input_tokens: read, cache_creation_input_tokens: wrote, output_tokens: out } = reply.usage
-    const spent = `read ${read} cached tokens, wrote ${wrote}, answered ${out}`
     if (wrote > read) {
       // The fork missed the cache, so the note cost what it is meant to save. Once is enough.
       run.enabled = false
-      $.ui.log(`warm-handoff: the note missed the cache (${spent}); automatic notes are off until this session restarts`)
+      $.ui.log(run.text.missed)
     }
-    if (!reply.text.trim()) return `no note: empty answer (${spent})`
-    if (run.turn !== turn || (await $.session.id()) !== session) return `note dropped: the conversation moved on (${spent})`
+    if (!reply.text.trim()) return none('empty answer')
+    if (run.turn !== turn || (await $.session.id()) !== session) return none('the conversation moved on')
     const path = `${home}/.claude/handoffs/warm-${session}.md`
     const cwd = await $.session.cwd()
     await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session} -->\n\n${reply.text.trim()}\n`)
     // The fork read the cache, which keeps it alive for another hour.
-    const after = await $.session.usage()
-    const expiresAt = after.promptCache?.expiresAt ?? before.promptCache?.expiresAt ?? at
-    const mark: Mark = { path, writtenAt: at, expiresAt, tokens: before.context.tokens ?? 0 }
-    if (run.turn === turn) await $.store.set(keyOf(session), mark)
-    return `${path} (${spent})`
+    const expiresAt = (await $.session.usage()).promptCache?.expiresAt ?? before.promptCache?.expiresAt ?? at
+    const mark: Mark = { path, writtenAt: at, expiresAt, tokens: before.context.tokens ?? 0, full }
+    if (run.turn === turn) await $.store.set(markKey(session), mark)
+    return { path, says: run.text.written(path, read, wrote, out) }
   } finally {
     run.busy = false
   }
@@ -140,16 +175,30 @@ async function logSpend($: Engine, home: string, session: string, model: string,
   await $.fs.write(file, `${old}${JSON.stringify(row)}\n`)
 }
 
-/** A clean context in the same window, with the note and the message that was about to be sent. */
-async function continueFresh($: Engine, path: string, text: string): Promise<void> {
+/** What a cold send takes of the 5-hour limit, where limit-watch has measured it; empty elsewhere. */
+async function shareOf($: Engine, run: Run, tokens: number): Promise<string> {
+  try {
+    const home = (await $.env.get('HOME')) ?? ''
+    const rates = JSON.parse((await $.fs.read(`${home}/.claude/state/limit-watch/rates.json`)) as string)
+    const model = ((await $.session.model()) ?? '').replace(/\[.*$/, '')
+    const rate = rates.percent_per_mtok_cold_write[model]?.h5
+    return typeof rate === 'number' ? run.text.share(((tokens / 1e6) * rate).toFixed(1)) : ''
+  } catch {
+    return ''
+  }
+}
+
+/** A clean context in the same window, started from the note and the message that was about to be sent, if any. */
+async function continueFresh($: Engine, run: Run, path: string, text: string): Promise<void> {
   try {
     await $.command.run({ command: 'clear' })
     // A dropped prompt goes back into the box, and it is about to be sent from here.
     const box = await $.prompt.read().catch(() => null)
-    if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
-    await $.prompt.submit({ text: `Прочитай ${path}: это передача из прошлой сессии, продолжай по ней. Старый разговор открывай, только если не хватает конкретной детали.\n\nМоё сообщение:\n${text}`, asUser: true })
+    if (text && box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
+    run.stay = false
+    await $.prompt.submit({ text: run.text.start(path, text), asUser: true })
   } catch (error) {
-    $.ui.toast(`Чистый контекст не открылся: ${String(error).slice(0, 80)}. Передача: ${path}`)
+    $.ui.log(run.text.notOpened(String(error).slice(0, 120), path))
   }
 }
 
@@ -160,19 +209,37 @@ export const register: Register = (on, options) => {
     minTokens: number('minTokens', 50_000),
     leadMs: number('leadMinutes', 6) * MIN,
     maxLimitPercent: number('maxLimitPercent', 95),
+    compactions: number('compactions', 2),
     skipFolders: String(options.skipFolders ?? '').split(',').map((f) => f.trim().replace(/\/+$/, '')).filter(Boolean),
+    text: textFor(String(options.language ?? 'en')),
     timer: null,
     busy: false,
+    stay: false,
     turn: 0,
   }
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    await $.command.register({ name: 'warm-handoff', description: 'Записать передачу сессии сейчас, пока кэш тёплый' })
+    await $.command.register({ name: 'warm-handoff', description: run.text.command, argumentHint: '[what the next session is for | stay]' })
     return result
   })
 
-  on('command.run', { command: 'warm-handoff' }, async ($) => ({ text: run.busy ? 'Передача уже пишется.' : await write($, run) }))
+  on('command.run', { command: 'warm-handoff' }, async ($, e) => {
+    const focus = (e.args ?? '').trim()
+    if (focus === 'stay') {
+      run.stay = true
+      await $.store.delete(markKey(await $.session.id()))
+      return { text: run.text.stay }
+    }
+    if (run.busy) return { text: run.text.busy }
+    const note = await write($, run, focus, false)
+    const { path } = note
+    if (path) {
+      const answer = await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)
+      if (answer === run.text.clean) $.clock.after(0, () => void continueFresh($, run, path, ''))
+    }
+    return { text: note.says }
+  })
 
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
@@ -187,26 +254,39 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     if (!e.agentId) {
       // The conversation has moved past any earlier note.
-      await $.store.delete(keyOf(await $.session.id()))
+      await $.store.delete(markKey(await $.session.id()))
       await arm($, run)
+      // Beside the turn's end, so the person is not kept waiting for the note.
+      $.clock.after(0, () => void leaveWhenFull($, run).catch((error) => $.ui.log(`warm-handoff: ${String(error)}`)))
+    }
+    return result
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    // `precompute` only prepares a summary; the compaction that uses it comes as its own event.
+    if (!e.agentId && e.trigger !== 'precompute' && result.messages) {
+      const session = await $.session.id()
+      await $.store.set(countKey(session), (await readCount($)) + 1)
     }
     return result
   })
 
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.attachments?.length || e.text.trimStart().startsWith('/') || !FROM_A_PERSON.has(e.origin.kind)) return next(e)
-    const mark = await readMark($, await $.session.id())
-    if (!mark?.path) return next(e)
-    const now = await $.clock.now()
-    const expiresAt = (await $.session.usage()).promptCache?.expiresAt ?? mark.expiresAt
-    if (now < expiresAt || !(await $.fs.exists(mark.path))) return next(e)
-    const time = new Date(mark.writtenAt).toTimeString().slice(0, 5)
-    const answer = await $.ui
-      .ask(`Кэш остыл: ответ в этой сессии заново запишет около ${Math.round(mark.tokens / 1000)} тыс. токенов. Есть передача от ${time}. Где продолжить?`, { header: 'Передача', options: [CONTINUE, HERE] })
-      .catch(() => null)
-    if (answer !== CONTINUE) return next(e)
+    const mark = await readMark($)
+    if (!mark || !(await $.fs.exists(mark.path))) return next(e)
     const { path } = mark
-    $.clock.after(0, () => void continueFresh($, path, e.text))
-    return { drop: 'Продолжаю в чистом контексте по передаче.' }
+    if (!mark.full) {
+      const expiresAt = (await $.session.usage()).promptCache?.expiresAt ?? mark.expiresAt
+      if ((await $.clock.now()) < expiresAt) return next(e)
+      const time = new Date(mark.writtenAt).toTimeString().slice(0, 5)
+      const tokens = `${Math.round(mark.tokens / 1000)}k`
+      const question = run.text.cold(tokens, await shareOf($, run, mark.tokens), time)
+      const answer = await $.ui.ask(question, { header: run.text.header, options: [run.text.clean, run.text.here] }).catch(() => null)
+      if (answer !== run.text.clean) return next(e)
+    }
+    $.clock.after(0, () => void continueFresh($, run, path, e.text))
+    return { drop: run.text.moving }
   })
 }

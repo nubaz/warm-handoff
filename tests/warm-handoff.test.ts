@@ -4,13 +4,13 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean } = {}) {
+function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; agents?: string[] } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
   const commands: string[] = []
   const questions: string[] = []
-  const w = { clock, files, submitted, commands, questions, box: '', forks: 0, expiresAt: 0 }
+  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], prompts: [] as string[], forks: 0, expiresAt: 0 }
   mock.store(on, {})
   on('fs.exists', ($, e) => ({ value: files.has(e.path) }))
   on('fs.read', ($, e) => ({ value: files.get(e.path) ?? '' }))
@@ -25,12 +25,19 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   on('session.usage', () => ({
     value: {
       startedAt: 0,
-      context: { tokens: opts.tokens ?? 200_000, window: 1_000_000 },
+      context: { tokens: w.tokens, window: 1_000_000 },
       rateLimits: [{ kind: 'five_hour', percentUsed: opts.used ?? 10 }],
       promptCache: { isWarm: true, ttl: opts.ttl ?? '1h', expiresAt: w.expiresAt },
     },
   }))
-  on('model.fork', () => {
+  on('ui.log', ($, e) => {
+    w.logs.push(e.text)
+    return { value: undefined }
+  })
+  on('agent.list', () => ({ value: w.agents.map((status) => ({ status })) as never }))
+  on('session.compact', ($, e) => ({ messages: e.messages }))
+  on('model.fork', ($, e) => {
+    w.prompts.push(e.prompt)
     w.forks += 1
     w.expiresAt = clock.now() + 60 * MIN
     return { value: { isAnswered: true, text: '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: opts.miss ? 0 : 200_000, cache_creation_input_tokens: opts.miss ? 200_000 : 600 } } }
@@ -39,7 +46,7 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e) => {
     const question = e.questions[0]!.question
     questions.push(question)
-    return { result: { questions: e.questions, answers: { [question]: opts.answer ?? 'Чистый контекст по передаче' } } } as never
+    return { result: { questions: e.questions, answers: { [question]: opts.answer ?? 'Clean context from the note' } } } as never
   })
   on('command.run', ($, e) => {
     commands.push(e.command)
@@ -112,7 +119,6 @@ test('a nearly full five-hour limit gets no note', async ($, on) => {
 })
 test('a note that missed the cache is the last automatic one', async ($, on) => {
   const w = world(on, { miss: true })
-  on('ui.log', () => ({ value: undefined }))
   await turn($, w)
   await w.clock.advance(55 * MIN)
   expect(w.forks).toBe(1)
@@ -137,7 +143,7 @@ test('a cold return opens a clean context from the note, with the message', asyn
   await w.clock.advance(120 * MIN)
   const r = await type($, 'what is left?')
   w.box = 'what is left?'
-  expect(r.drop).toContain('чистом контексте')
+  expect(r.drop).toContain('clean context')
   await w.clock.settle()
   expect(w.commands).toEqual(['clear'])
   expect(w.box).toBe('')
@@ -146,7 +152,7 @@ test('a cold return opens a clean context from the note, with the message', asyn
 })
 
 test('the person can stay in the old session', async ($, on) => {
-  const w = world(on, { answer: 'Отправить сюда' })
+  const w = world(on, { answer: 'Send here' })
   await turn($, w)
   await w.clock.advance(240 * MIN)
   await type($, 'stay')
@@ -166,4 +172,80 @@ test('a note older than the latest turn is not offered', async ($, on) => {
   await w.clock.advance(300 * MIN)
   await type($, 'hello')
   expect(w.questions.length).toBe(0)
+})
+
+const compact = ($: any, trigger = 'auto') => $.session.compact({ trigger, messages: [{ role: 'user', text: 'summary', toolUses: [] }] })
+async function settle(w: { clock: { settle: () => Promise<void> } }) {
+  await w.clock.settle()
+}
+
+test('after two compactions a full session gets a note, and the next message a clean context', async ($, on) => {
+  const w = world(on, { tokens: 330_000 })
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+  await compact($)
+  await compact($, 'precompute')
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+  await compact($, 'manual')
+  w.tokens = 100_000
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+  w.tokens = 330_000
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(1)
+  expect(w.logs.at(-1)).toContain('2 compactions')
+  const r = await type($, 'next thing')
+  expect(r.drop).toContain('clean context')
+  expect(w.questions.length).toBe(0)
+  await settle(w)
+  expect(w.commands).toEqual(['clear'])
+  expect(w.submitted.at(-1)).toContain('next thing')
+})
+
+test('a third compaction inside a long turn ends the session too', async ($, on) => {
+  const w = world(on, { tokens: 60_000 })
+  for (let i = 0; i < 3; i++) await compact($)
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(1)
+})
+
+test('running subagents and "stay" keep a full session', async ($, on) => {
+  const w = world(on, { tokens: 330_000, agents: ['running'] })
+  on('command.run', { command: 'warm-handoff' }, ($, e, next) => next(e))
+  for (let i = 0; i < 2; i++) await compact($)
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+  w.agents = []
+  expect((await $.command.run({ command: 'warm-handoff', args: 'stay' })).text).toContain('stays')
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+})
+
+test('the command passes on what the next session is for, and opens it', async ($, on) => {
+  const w = world(on)
+  await turn($, w)
+  const r = await $.command.run({ command: 'warm-handoff', args: 'finish the README' })
+  expect(w.prompts[0]).toContain('"finish the README"')
+  expect(r.text).toContain(NOTE)
+  await settle(w)
+  expect(w.commands).toEqual(['clear'])
+  expect(w.submitted.at(-1)).toContain('Go on from its next step')
+})
+
+test('the cold question gives the share of the limit when it was measured', { options: { language: 'ru' } }, async ($, on) => {
+  const w = world(on, { answer: 'Отправить сюда' })
+  w.files.set('/h/.claude/state/limit-watch/rates.json', JSON.stringify({ percent_per_mtok_cold_write: { 'claude-opus-5-5': { h5: 3 } } }))
+  await turn($, w)
+  await w.clock.advance(240 * MIN)
+  await type($, 'ещё здесь')
+  expect(w.questions[0]).toContain('около 0.6% лимита 5h')
+  expect(w.submitted).toEqual(['ещё здесь'])
 })

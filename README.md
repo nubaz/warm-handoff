@@ -1,17 +1,77 @@
 # warm-handoff
 
-A Claude Code mod. A few minutes before an idle session's one-hour prompt cache expires, it forks one request off the conversation and saves the answer as a handoff note. The conversation itself gets nothing added.
+A Claude Code mod that leaves a session while its prompt cache is warm.
 
-Reading a warm conversation is cheap and rewriting a cold one is not. Measured on 2026-12-18 on a real 115,000-token Opus 5.5 session: the note took 115,436 cached tokens and 1,457 output tokens, about $0.05 at list price. Sending one message to the same session cold writes those 115,000 tokens again, about $0.92.
+A session left alone for an hour loses its prompt cache, and the next message pays to write the whole conversation into it again. A few minutes before that, this mod asks the model for a handoff note, while the conversation still reads at the cached price. When you come back you choose: a clean context that starts from the note, or the old session at its price.
 
-When you come back and the cache is cold, the mod asks where to go on: in a clean context that starts from the note, or in the old session at its price.
+On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from the cache and wrote 4. At list price that is about $0.05. One message sent to the same session cold would write those tokens again, about $0.92.
 
-- Note: `~/.claude/handoffs/warm-<session id>.md`, one per session.
-- Spend log: `~/.claude/state/warm-handoff/<session id>.jsonl`. limit-watch counts it.
-- `/warm-handoff` writes a note now.
-- No note is written for a context under 50,000 tokens, for a five-minute cache, with the 5-hour limit at 95% or more, or in `skipFolders`.
-- A computer asleep at that moment, or an app that closed the idle session to free memory, means no note.
+## When it acts
 
-Options are in `.claude-plugin/plugin.json`. `cache-tax` is listed as a dependency so that this mod's question comes before its own.
+- Six minutes before an idle session's one-hour cache expires, it writes the note. Nothing is added to the conversation.
+- When a session has been compacted twice and is nearly full again, it writes the note and says so. Your next message then goes to a clean context, along with the note. `/warm-handoff stay` keeps the session.
+- `/warm-handoff` writes a note now and offers the clean context. Text after it says what the next session is for: `/warm-handoff finish the README, leave the tests`.
 
-Test: `claude plugin test .`
+It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
+
+Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
+
+## Install
+
+You need a Claude Code version with mods (tested on 2.1.345 and 2.1.352).
+
+```sh
+git clone https://github.com/nubaz/warm-handoff ~/.claude/skills/warm-handoff
+```
+
+Merge this into `~/.claude/settings.json`, then start a new session:
+
+```json
+{
+  "env": { "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1" },
+  "autoCompactEnabled": true,
+  "autoCompactWindow": 400000,
+  "idleCompaction": false
+}
+```
+
+`idleCompaction` is Claude Code's own answer to the same problem: it replaces a conversation of 200,000 tokens or more with a summary after about an hour away. With both on, you pay for two summaries. Keep the built-in one if you would rather stay in the same session and don't need a file.
+
+## Options
+
+Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Automatic notes; off leaves the command |
+| `minTokens` | `50000` | Smaller sessions get no automatic note |
+| `leadMinutes` | `6` | How long before the cache expires the note is written |
+| `compactions` | `2` | Compactions a session may have before it moves to a clean context |
+| `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
+| `skipFolders` | empty | Comma-separated folders without automatic notes |
+| `language` | `en` | `en` or `ru`, for the mod's own lines. The note follows the conversation |
+
+## What the note holds
+
+The goal, your limits in your own words, where the work stopped, what was checked and what was not, what was tried and dropped, facts already found, how to run things, what is still running, decisions with reasons, the next step, and open questions with enough background to answer them.
+
+The order and the missing length cap come from [ctx-handoff](https://github.com/cablate/ctx-handoff-mod), whose author compared notes against what the next session turned out to need: a capped note held 52% of it and an uncapped one 92%, on seven real handoffs.
+
+## Limits
+
+- A computer asleep at the moment, or an app that closed the idle session to free memory, means no note.
+- Images can't be carried over. A message with an attachment goes to the old session.
+- On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
+- The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.
+
+## Tests
+
+```sh
+claude plugin test .
+```
+
+## Credits
+
+[cache-tax](https://github.com/karanb192/cache-tax) (MIT) showed that a forked request can read a session's warm cache. The clean context in the same window, started from a note, comes from Nikita Vels' handoff mod. The shape of the note comes from ctx-handoff (MIT).
+
+MIT license.

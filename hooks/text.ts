@@ -1,0 +1,76 @@
+/** Everything the mod says: the request for the note, and the lines a person reads. */
+
+/**
+ * The order follows what successors were measured to miss most: the person's
+ * limits, questions left without their background, how to run things, and facts
+ * already found. No length cap: in ctx-handoff's comparison a capped note held
+ * 52% of what the next session needed, an uncapped one 92%.
+ */
+export function notePrompt(now: string, focus: string): string {
+  return `The person is about to leave this conversation behind. Do not continue the task and do not call tools. Write a handoff note for a fresh session that sees nothing of this conversation. With it the person repeats nothing, and the successor looks up nothing already known here and repeats no mistake made here.
+${focus ? `\nWhat the next session is for, in the person's words: "${focus}". Build the note around that. Work outside it gets one line each.\n` : ''}
+Answer with one Markdown document and nothing else, in the language the person uses here; keep code, commands, paths and error messages as they are. Start with "# Handoff:" and the goal in one sentence. Then these sections in this order, leaving out the ones that would be empty:
+
+1. Goal and scope: what is wanted and why, and what the person ruled out.
+2. The person's limits and preferences: requirements and corrections they gave here, quoted. Copy word for word every rule on forbidden actions, actions that need approval, and secrets.
+3. Where it stopped: the last finished step and the state it left.
+4. Verified: checks that were really run, with their results.
+5. Not verified: what was done without a check, and, apart from it, what was only discussed.
+6. Tried and dropped: each with the reason, so it is not tried again.
+7. Facts found: paths, names, numbers, ids, causes. Mark the uncertain ones.
+8. Tools and environment: full commands with their folder and variables, logins, hooks that block something and the way that works.
+9. Still running or loose: processes, sessions, uncommitted changes, temporary files.
+10. Decisions and their reasons.
+11. Next step: quote the person's latest request, then the one action that follows from it. If it is done, write that the next word is the person's.
+12. Questions waiting for the person: each with its background, the options, what each leads to, and your recommendation, so it can be answered without this conversation.
+
+Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.`
+}
+
+const EN = {
+  command: 'Write a handoff note while the cache is warm; text after it says what the next session is for',
+  busy: 'A note is already being written.',
+  failed: (why: string) => `No note was written: ${why}.`,
+  written: (path: string, read: number, wrote: number, out: number) =>
+    `Handoff: ${path}\n(${read} tokens read from the cache, ${wrote} written, ${out} answered)\nFor another window: "Read ${path} and go on."`,
+  stay: 'This session stays as it is: no clean context once it is full, until it restarts.',
+  header: 'Handoff',
+  clean: 'Clean context from the note',
+  here: 'Send here',
+  remain: 'Stay here',
+  openNow: 'The note is written. Go on in a clean context now?',
+  cold: (tokens: string, share: string, time: string) =>
+    `The cache is cold: an answer here writes about ${tokens} tokens again${share}. There is a note from ${time}. Where to go on?`,
+  share: (percent: string) => `, about ${percent}% of the 5-hour limit`,
+  full: (n: number) => `This session is full after ${n} compactions. A note is written, and your next message goes to a clean context. To stay: /warm-handoff stay`,
+  moving: 'Going on in a clean context from the note.',
+  start: (path: string, text: string) =>
+    `Read ${path}: it is the handoff from the previous session. Open the old conversation only if a particular detail is missing.\n\n${text ? `My message:\n${text}` : 'Go on from its next step. If that step waits for me, say in a few lines where things stand and what you need from me.'}`,
+  notOpened: (why: string, path: string) => `The clean context did not open: ${why}. The note: ${path}`,
+  missed: 'The note missed the cache; automatic notes are off until this session restarts.',
+}
+
+const RU: typeof EN = {
+  command: 'Записать передачу, пока кэш тёплый; текст после команды — чем займётся следующая сессия',
+  busy: 'Передача уже пишется.',
+  failed: (why) => `Передача не записана: ${why}.`,
+  written: (path, read, wrote, out) =>
+    `Передача: ${path}\n(из кэша прочитано ${read} токенов, записано ${wrote}, ответ ${out})\nДля другого окна: «Прочитай ${path} и продолжай работу»`,
+  stay: 'Эта сессия остаётся как есть: чистый контекст при заполнении не откроется, пока она не перезапустится.',
+  header: 'Передача',
+  clean: 'Чистый контекст по передаче',
+  here: 'Отправить сюда',
+  remain: 'Остаться здесь',
+  openNow: 'Передача записана. Продолжить сейчас в чистом контексте?',
+  cold: (tokens, share, time) => `Кэш остыл: ответ здесь заново запишет около ${tokens} токенов${share}. Есть передача от ${time}. Где продолжить?`,
+  share: (percent) => `, это около ${percent}% лимита 5h`,
+  full: (n) => `Сессия заполнена, сжатий уже было: ${n}. Передача записана, следующее сообщение уйдёт в чистый контекст. Остаться: /warm-handoff stay`,
+  moving: 'Продолжаю в чистом контексте по передаче.',
+  start: (path, text) =>
+    `Прочитай ${path}: это передача из прошлой сессии. Старый разговор открывай, только если не хватает конкретной детали.\n\n${text ? `Моё сообщение:\n${text}` : 'Продолжай со следующего шага. Если он ждёт меня, скажи в нескольких строках, на чём остановились и что нужно от меня.'}`,
+  notOpened: (why, path) => `Чистый контекст не открылся: ${why}. Передача: ${path}`,
+  missed: 'Передача не попала в кэш; автоматические передачи выключены, пока сессия не перезапустится.',
+}
+
+export type Text = typeof EN
+export const textFor = (language: string): Text => (language === 'ru' ? RU : EN)
