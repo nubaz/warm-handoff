@@ -1,0 +1,44 @@
+{
+  "name": "warm-handoff",
+  "version": "0.1.0",
+  "description": "Writes a handoff note for an idle session a few minutes before its prompt cache expires, while reading the conversation is still cheap. Coming back to a cold session, you can go on in a clean context from that note.",
+  "license": "MIT",
+  "dependencies": [
+    "cache-tax@claude-code-mods"
+  ],
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Write notes automatically",
+      "description": "Off leaves only the /warm-handoff command",
+      "default": true
+    },
+    "minTokens": {
+      "type": "number",
+      "title": "Smallest context (tokens)",
+      "description": "Sessions with less context than this are cheap to resume cold and get no note",
+      "default": 50000
+    },
+    "leadMinutes": {
+      "type": "number",
+      "title": "Minutes before expiry",
+      "description": "How long before the cache expires the note is written",
+      "default": 6
+    },
+    "maxLimitPercent": {
+      "type": "number",
+      "title": "Stop at this share of the 5-hour limit",
+      "description": "No note is written once the 5-hour window is this full",
+      "default": 95
+    },
+    "skipFolders": {
+      "type": "string",
+      "title": "Folders without notes",
+      "description": "Comma-separated absolute folders; sessions inside them get no automatic note",
+      "default": ""
+    }
+  },
+  "author": {
+    "name": "nubaz"
+  }
+}
