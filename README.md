@@ -37,6 +37,8 @@ Merge this into `~/.claude/settings.json`, then start a new session:
 
 `idleCompaction` is Claude Code's own answer to the same problem: it replaces a conversation of 200,000 tokens or more with a summary after about an hour away. With both on, you pay for two summaries. Keep the built-in one if you would rather stay in the same session and don't need a file.
 
+If you also use cache-tax, its own question about a cold cache comes first, and this mod's second. To get this one first, add `"dependencies": ["cache-tax@claude-code-mods"]` to `.claude-plugin/plugin.json`: Claude Code runs a mod before the mods it depends on.
+
 ## Options
 
 Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
