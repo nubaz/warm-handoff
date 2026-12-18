@@ -112,6 +112,11 @@ async function write($: Engine, run: Run): Promise<string> {
     await logSpend($, home, session, model, at, reply.usage)
     const { cache_read_input_tokens: read, cache_creation_input_tokens: wrote, output_tokens: out } = reply.usage
     const spent = `read ${read} cached tokens, wrote ${wrote}, answered ${out}`
+    if (wrote > read) {
+      // The fork missed the cache, so the note cost what it is meant to save. Once is enough.
+      run.enabled = false
+      $.ui.log(`warm-handoff: the note missed the cache (${spent}); automatic notes are off until this session restarts`)
+    }
     if (!reply.text.trim()) return `no note: empty answer (${spent})`
     if (run.turn !== turn || (await $.session.id()) !== session) return `note dropped: the conversation moved on (${spent})`
     const path = `${home}/.claude/handoffs/warm-${session}.md`
@@ -139,6 +144,9 @@ async function logSpend($: Engine, home: string, session: string, model: string,
 async function continueFresh($: Engine, path: string, text: string): Promise<void> {
   try {
     await $.command.run({ command: 'clear' })
+    // A dropped prompt goes back into the box, and it is about to be sent from here.
+    const box = await $.prompt.read().catch(() => null)
+    if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
     await $.prompt.submit({ text: `Прочитай ${path}: это передача из прошлой сессии, продолжай по ней. Старый разговор открывай, только если не хватает конкретной детали.\n\nМоё сообщение:\n${text}`, asUser: true })
   } catch (error) {
     $.ui.toast(`Чистый контекст не открылся: ${String(error).slice(0, 80)}. Передача: ${path}`)
@@ -164,7 +172,7 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  on('command.run', { command: 'warm-handoff' }, async ($) => ({ text: run.busy ? 'Передача уже пишется.' : `warm-handoff: ${await write($, run)}` }))
+  on('command.run', { command: 'warm-handoff' }, async ($) => ({ text: run.busy ? 'Передача уже пишется.' : await write($, run) }))
 
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {

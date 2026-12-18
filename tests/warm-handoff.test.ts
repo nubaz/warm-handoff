@@ -4,13 +4,13 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string } = {}) {
+function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
   const commands: string[] = []
   const questions: string[] = []
-  const w = { clock, files, submitted, commands, questions, forks: 0, expiresAt: 0 }
+  const w = { clock, files, submitted, commands, questions, box: '', forks: 0, expiresAt: 0 }
   mock.store(on, {})
   on('fs.exists', ($, e) => ({ value: files.has(e.path) }))
   on('fs.read', ($, e) => ({ value: files.get(e.path) ?? '' }))
@@ -33,7 +33,7 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   on('model.fork', () => {
     w.forks += 1
     w.expiresAt = clock.now() + 60 * MIN
-    return { value: { isAnswered: true, text: '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 600 } } }
+    return { value: { isAnswered: true, text: '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: opts.miss ? 0 : 200_000, cache_creation_input_tokens: opts.miss ? 200_000 : 600 } } }
   })
   // `$.ui.ask` is a call of the question tool.
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e) => {
@@ -44,6 +44,11 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   on('command.run', ($, e) => {
     commands.push(e.command)
     return {}
+  })
+  on('prompt.read', () => ({ value: { text: w.box, cursor: 0 } }) as never)
+  on('prompt.fill', ($, e) => {
+    w.box = e.text
+    return { isFilled: true }
   })
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', ($, e) => ({ text: e.answer }))
@@ -105,6 +110,16 @@ test('a nearly full five-hour limit gets no note', async ($, on) => {
   await w.clock.advance(100 * MIN)
   expect(w.forks).toBe(0)
 })
+test('a note that missed the cache is the last automatic one', async ($, on) => {
+  const w = world(on, { miss: true })
+  on('ui.log', () => ({ value: undefined }))
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(1)
+  await turn($, w)
+  await w.clock.advance(100 * MIN)
+  expect(w.forks).toBe(1)
+})
 test('a skipped folder gets no note', { options: { skipFolders: '/w/' } }, async ($, on) => {
   const w = world(on, { cwd: '/w/sub' })
   await turn($, w)
@@ -121,9 +136,11 @@ test('a cold return opens a clean context from the note, with the message', asyn
   expect(w.questions.length).toBe(0)
   await w.clock.advance(120 * MIN)
   const r = await type($, 'what is left?')
+  w.box = 'what is left?'
   expect(r.drop).toContain('чистом контексте')
   await w.clock.settle()
   expect(w.commands).toEqual(['clear'])
+  expect(w.box).toBe('')
   expect(w.submitted.at(-1)).toContain(NOTE)
   expect(w.submitted.at(-1)).toContain('what is left?')
 })
