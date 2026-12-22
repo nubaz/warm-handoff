@@ -16,6 +16,8 @@
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest.
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
  *          shape, so a tool that counts tokens from transcripts can read it too.
+ * Trace:   ~/.claude/state/warm-handoff/trace.jsonl: when the timer was set, and
+ *          why a note was or was not written.
  */
 import type { EngineInterface as Engine, ModelForkResult, Register } from 'claude-code'
 import { notePrompt, textFor } from './text'
@@ -25,6 +27,8 @@ const MIN = 60_000
 /** Under this much time left, a request may land on a cache already gone. */
 const TOO_LATE_MS = 45_000
 const FORK_TIMEOUT_MS = 5 * MIN
+const RETRY_MS = 20_000
+const TRACE_LINES = 500
 /** Up to this share of the model's own window a due compaction is put off. */
 const ROOM = 0.8
 /** Prompts a person sent; everything else goes through untouched. */
@@ -48,12 +52,17 @@ interface Run {
   maxLimitPercent: number
   compactions: number
   skipFolders: string[]
+  notify: boolean
   text: Text
   timer: { cancel: () => void } | null
   busy: boolean
   stay: boolean
   /** A compaction was put off: this session ends with the turn under way. */
   due: boolean
+  /** Background commands not yet reported back; clearing the context would leave their results without a reader. */
+  background: number
+  /** Something that wakes the session by itself was set up here. */
+  wakes: boolean
   /** Counts turns, so a note finished after a new turn began is not taken for current. */
   turn: number
 }
@@ -61,25 +70,49 @@ interface Run {
 type Written = { path: string; says: string } | { path: null; says: string }
 
 const markKey = (session: string) => `s:${session}`
+const nextKey = (session: string) => `n:${session}`
 const countKey = (session: string) => `c:${session}`
 
 async function readMark($: Engine): Promise<Mark | null> {
   return ((await $.store.get(markKey(await $.session.id()))) as Mark | undefined) ?? null
 }
 
+/**
+ * The bb cockpit shows neither a mod's question nor its lines, and a dropped prompt
+ * turns the thread red. So there the context is cleared between messages, and the
+ * next prompt carries the note into it.
+ */
+async function inBb($: Engine): Promise<boolean> {
+  return Boolean(await $.env.get('BB_THREAD_ID'))
+}
+
 async function readCount($: Engine): Promise<number> {
   return ((await $.store.get(countKey(await $.session.id()))) as number | undefined) ?? 0
 }
 
-/** Whether automatic notes are wanted here at all: the switch, the folder, the limit, the size. */
-async function wanted($: Engine, run: Run): Promise<boolean> {
-  if (!run.enabled || run.busy) return false
+/** Why no automatic note is wanted here: the switch, the size, the limit, the folder. Null when one is. */
+async function unwanted($: Engine, run: Run): Promise<string | null> {
+  if (!run.enabled) return 'switched off'
+  if (run.busy) return 'busy'
   const usage = await $.session.usage()
-  if ((usage.context.tokens ?? 0) < run.minTokens) return false
+  const tokens = usage.context.tokens ?? 0
+  if (tokens < run.minTokens) return `context ${tokens}`
   const window = usage.rateLimits.find((limit) => limit.kind === 'five_hour')
-  if (window && window.percentUsed >= run.maxLimitPercent) return false
+  if (window && window.percentUsed >= run.maxLimitPercent) return `limit ${window.percentUsed}%`
   const cwd = await $.session.cwd()
-  return !run.skipFolders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`))
+  return run.skipFolders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`)) ? 'skipped folder' : null
+}
+
+/** One line in the trace. A missed note leaves no other sign, so every silent way out says why. */
+async function trace($: Engine, what: string): Promise<void> {
+  try {
+    const file = `${(await $.env.get('HOME')) ?? ''}/.claude/state/warm-handoff/trace.jsonl`
+    const old = (await $.fs.exists(file)) ? ((await $.fs.read(file)) as string) : ''
+    const row = JSON.stringify({ at: new Date(await $.clock.now()).toISOString(), session: await $.session.id(), what })
+    await $.fs.write(file, `${old.split('\n').slice(-TRACE_LINES).join('\n')}${row}\n`)
+  } catch {
+    // The trace is an aid; the note matters more.
+  }
 }
 
 /** Sets the timer for the idle note, from the engine's own expiry time. */
@@ -89,10 +122,12 @@ async function arm($: Engine, run: Run): Promise<void> {
   if (!run.enabled) return
   const cache = (await $.session.usage()).promptCache
   // A five-minute cache would mean a note in every short pause.
-  if (!cache?.expiresAt || cache.ttl !== '1h') return
+  if (!cache?.expiresAt || cache.ttl !== '1h') return trace($, `no timer: cache ${cache?.ttl ?? 'unknown'}, expires ${cache?.expiresAt ?? 'unknown'}`)
   const left = cache.expiresAt - (await $.clock.now())
-  if (left < TOO_LATE_MS) return
-  run.timer = $.clock.after(Math.max(0, left - run.leadMs), () => void due($, run).catch((error) => $.ui.log(`warm-handoff: ${String(error)}`)))
+  if (left < TOO_LATE_MS) return trace($, `no timer: ${Math.round(left / 1000)} s left`)
+  const wait = Math.max(0, left - run.leadMs)
+  run.timer = $.clock.after(wait, () => void due($, run).catch((error) => trace($, `failed: ${String(error)}`)))
+  await trace($, `timer set for ${Math.round(wait / MIN)} min`)
 }
 
 /** The timer fired: write the note if it is still wanted, or wait again if the cache was read meanwhile. */
@@ -100,15 +135,56 @@ async function due($: Engine, run: Run): Promise<void> {
   run.timer = null
   const left = ((await $.session.usage()).promptCache?.expiresAt ?? 0) - (await $.clock.now())
   // The machine slept through the moment: the cache is gone, and a note now would cost what it is meant to save.
-  if (left < TOO_LATE_MS) return
+  if (left < TOO_LATE_MS) return trace($, `too late: ${Math.round(left / 1000)} s left`)
   if (left > run.leadMs + MIN / 2) return arm($, run)
-  if (!(await wanted($, run)) || (await readMark($))) return
-  await write($, run, '', false)
+  const why = await unwanted($, run)
+  if (why) return trace($, `not wanted: ${why}`)
+  if (await readMark($)) return trace($, 'a note is already there')
+  const turn = run.turn
+  let note = await write($, run, '', false)
+  if (!note.path && run.enabled && run.turn === turn) {
+    await trace($, `first try: ${note.says}`)
+    await $.clock.sleep(RETRY_MS)
+    if (run.turn !== turn) return
+    if (((await $.session.usage()).promptCache?.expiresAt ?? 0) - (await $.clock.now()) > TOO_LATE_MS) note = await write($, run, '', false)
+  }
+  if (!note.path) {
+    await trace($, note.says)
+    if (run.turn === turn) $.ui.log(note.says)
+    return
+  }
+  await trace($, 'note written')
+  if (!(await inBb($))) return announce($, run, note.path)
+  const expiresAt = (await readMark($))?.expiresAt
+  if (!expiresAt) return
+  const { path } = note
+  run.timer = $.clock.after(Math.max(0, expiresAt - (await $.clock.now())) + 1000, () => void park($, run, path).catch((error) => $.ui.log(`warm-handoff: ${String(error)}`)))
+}
+
+/** bb: a clean context now; the next prompt, whoever sends it, starts from the note. */
+async function park($: Engine, run: Run, path: string): Promise<void> {
+  if (run.stay || run.background > 0 || run.wakes || !(await readMark($))) return
+  const agents = await $.agent.list().catch(() => [])
+  if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
+  await $.command.run({ command: 'clear' })
+  run.due = false
+  await $.store.set(nextKey(await $.session.id()), path)
+}
+
+/** Says that an idle session got its note: a line in the conversation and, on a Mac, a system notification. */
+async function announce($: Engine, run: Run, path: string): Promise<void> {
+  const expiresAt = (await readMark($))?.expiresAt
+  if (!expiresAt) return
+  $.ui.log(run.text.idle(path, new Date(expiresAt).toTimeString().slice(0, 5)))
+  if (!run.notify || !((await $.env.get('HOME')) ?? '').startsWith('/Users/')) return
+  const folder = (await $.session.cwd()).split('/').pop() ?? ''
+  const script = ['on run argv', 'display notification (item 1 of argv) with title (item 2 of argv)', 'end run']
+  await $.process.run(['osascript', ...script.flatMap((line) => ['-e', line]), run.text.idleShort, `${run.text.header}: ${folder}`]).catch(() => null)
 }
 
 /** Whether a compaction that is due now should give way to a clean context. */
 async function leaving($: Engine, run: Run): Promise<boolean> {
-  if (run.stay || (await readCount($)) < run.compactions || !(await wanted($, run))) return false
+  if (run.stay || (await readCount($)) < run.compactions || (await unwanted($, run))) return false
   const { tokens, window } = (await $.session.usage()).context
   // The turn under way has to fit above the compaction window; where the model has no room for it, compact after all.
   return (tokens ?? 0) < ROOM * window
@@ -118,13 +194,15 @@ async function leaving($: Engine, run: Run): Promise<boolean> {
 async function leaveWhenFull($: Engine, run: Run): Promise<void> {
   const count = await readCount($)
   // Past the allowed count, a compaction went ahead for want of room.
-  if (run.stay || (!run.due && count <= run.compactions) || !(await wanted($, run))) return
+  if (run.stay || (!run.due && count <= run.compactions) || (await unwanted($, run))) return
   // A clean context would cut off subagents still at work; the turn that takes their results asks again.
   const agents = await $.agent.list().catch(() => [])
   if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
   const turn = run.turn
   const note = await write($, run, '', true)
-  if (note.path && run.turn === turn) $.ui.log(run.text.full(count))
+  if (!note.path || run.turn !== turn) return
+  if (await inBb($)) return park($, run, note.path)
+  $.ui.log(run.text.full(count))
 }
 
 /** One forked request, its answer saved as the note. */
@@ -209,11 +287,14 @@ export const register: Register = (on, options) => {
     maxLimitPercent: number('maxLimitPercent', 95),
     compactions: number('compactions', 2),
     skipFolders: String(options.skipFolders ?? '').split(',').map((f) => f.trim().replace(/\/+$/, '')).filter(Boolean),
+    notify: options.notify !== false,
     text: textFor(String(options.language ?? 'en')),
     timer: null,
     busy: false,
     stay: false,
     due: false,
+    background: 0,
+    wakes: false,
     turn: 0,
   }
 
@@ -234,7 +315,9 @@ export const register: Register = (on, options) => {
     const note = await write($, run, focus, false)
     const { path } = note
     if (path) {
-      const answer = await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)
+      const answer = (await inBb($))
+        ? run.text.clean
+        : await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)
       if (answer === run.text.clean) $.clock.after(0, () => void continueFresh($, run, path, ''))
     }
     return { text: note.says }
@@ -276,7 +359,23 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  on('tool.call', { tool: ['Bash', 'Monitor', 'CronCreate', 'ScheduleWakeup'] }, async ($, e, next) => {
+    const result = await next(e)
+    if (e.tool !== 'Bash') run.wakes = true
+    // A slow command can also be moved to the background on its own.
+    else if (e.run_in_background || /"backgroundTaskId":|moved to the background \(ID/.test(JSON.stringify(result ?? '').slice(0, 2000))) run.background += 1
+    return result
+  })
+
   on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') run.background = Math.max(0, run.background - 1)
+    if (await inBb($)) {
+      const key = nextKey(await $.session.id())
+      const path = (await $.store.get(key)) as string | undefined
+      if (!path || e.command || e.text.trimStart().startsWith('/')) return next(e)
+      await $.store.delete(key)
+      return next({ ...e, text: run.text.start(path, e.text) })
+    }
     if (e.command || e.attachments?.length || e.text.trimStart().startsWith('/') || !FROM_A_PERSON.has(e.origin.kind)) return next(e)
     const mark = await readMark($)
     if (!mark || !(await $.fs.exists(mark.path))) return next(e)

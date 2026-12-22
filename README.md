@@ -8,11 +8,13 @@ On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from 
 
 ## When it acts
 
-- Six minutes before an idle session's one-hour cache expires, it writes the note. Nothing is added to the conversation.
+- Six minutes before an idle session's one-hour cache expires, it writes the note, says so in a dim line that Claude does not read, and on a Mac shows a system notification.
 - A session may be compacted twice. When the third compaction is due, it is put off, the answer under way finishes, and the note is written. Your next message then goes to a clean context, along with the note. `/warm-handoff stay` keeps the session and lets it compact.
 - `/warm-handoff` writes a note now and offers the clean context. Text after it says what the next session is for: `/warm-handoff finish the README, leave the tests`.
 
 It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
+
+In the bb cockpit a mod's questions and lines are not shown. There the context is cleared by itself once the cache is cold, or in place of the third compaction, and your next message starts from the note in the same thread. A background command, a monitor or a schedule still at work holds this back, and so does `/warm-handoff stay`.
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
 
@@ -57,6 +59,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `compactions` | `2` | Compactions a session may have before it moves to a clean context |
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |
+| `notify` | `true` | A Mac notification when an idle session gets its note |
 | `language` | `en` | `en` or `ru`, for the mod's own lines. The note follows the conversation |
 
 ## What the note holds
@@ -67,10 +70,11 @@ The order and the missing length cap come from [ctx-handoff](https://github.com/
 
 ## Limits
 
-- A computer asleep at the moment, or an app that closed the idle session to free memory, means no note.
+- A computer asleep at the moment, or an app that closed the idle session to free memory, means no note. A request that fails is tried once more.
 - If the model has no room above the compaction window (as on a 200,000-token model), the third compaction goes ahead and the move follows it.
 - Images can't be carried over. A message with an attachment goes to the old session.
 - On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
+- If you expected a note and got none, `~/.claude/state/warm-handoff/trace.jsonl` says when the timer was set and why nothing was written.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.
 
 ## Tests

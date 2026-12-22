@@ -33,6 +33,9 @@ const EN = {
   failed: (why: string) => `No note was written: ${why}.`,
   written: (path: string, read: number, wrote: number, out: number) =>
     `Handoff: ${path}\n(${read} tokens read from the cache, ${wrote} written, ${out} answered)\nFor another window: "Read ${path} and go on."`,
+  idle: (path: string, until: string) =>
+    `This session is about to go cold, so a handoff note is written: ${path}\nThe cache lasts until ${until}. After that your next message here gets a choice: a clean context from the note, or this one at its price. To move now: /warm-handoff`,
+  idleShort: 'The session is going cold. The handoff note is written.',
   stay: 'This session stays as it is: no clean context once it is full, until it restarts.',
   header: 'Handoff',
   clean: 'Clean context from the note',
@@ -57,6 +60,9 @@ const RU: typeof EN = {
   failed: (why) => `Передача не записана: ${why}.`,
   written: (path, read, wrote, out) =>
     `Передача: ${path}\n(из кэша прочитано ${read} токенов, записано ${wrote}, ответ ${out})\nДля другого окна: «Прочитай ${path} и продолжай работу»`,
+  idle: (path, until) =>
+    `Сессия скоро остынет, передача записана: ${path}\nКэш живёт до ${until}. После этого на следующее сообщение здесь будет выбор: чистый контекст по передаче или этот по полной цене. Перейти сразу: /warm-handoff`,
+  idleShort: 'Сессия остывает. Передача записана.',
   stay: 'Эта сессия остаётся как есть: чистый контекст при заполнении не откроется, пока она не перезапустится.',
   header: 'Передача',
   clean: 'Чистый контекст по передаче',

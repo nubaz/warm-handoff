@@ -4,13 +4,13 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; agents?: string[] } = {}) {
+function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; agents?: string[]; failures?: number } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
   const commands: string[] = []
   const questions: string[] = []
-  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], prompts: [] as string[], forks: 0, expiresAt: 0 }
+  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], processes: [] as string[][], prompts: [] as string[], forks: 0, expiresAt: 0 }
   mock.store(on, {})
   on('fs.exists', ($, e) => ({ value: files.has(e.path) }))
   on('fs.read', ($, e) => ({ value: files.get(e.path) ?? '' }))
@@ -18,7 +18,11 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
     files.set(e.path, String(e.text))
     return { value: undefined }
   })
-  on('env.get', () => ({ value: '/h' }))
+  on('env.get', ($, e) => ({ value: e.name === 'BB_THREAD_ID' ? (opts.bb ? 'thr_1' : undefined) : (opts.home ?? '/h') }))
+  on('process.run', ($, e) => {
+    w.processes.push(e.argv as string[])
+    return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+  })
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: opts.cwd ?? '/w' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
@@ -39,6 +43,7 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   on('model.fork', ($, e) => {
     w.prompts.push(e.prompt)
     w.forks += 1
+    if (w.forks <= (opts.failures ?? 0)) return { value: { isAnswered: false, reason: 'overloaded' } } as never
     w.expiresAt = clock.now() + 60 * MIN
     return { value: { isAnswered: true, text: '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: opts.miss ? 0 : 200_000, cache_creation_input_tokens: opts.miss ? 200_000 : 600 } } }
   })
@@ -86,6 +91,103 @@ test('one note is written shortly before the cache expires', async ($, on) => {
   expect(JSON.parse(w.files.get('/h/.claude/state/warm-handoff/s1.jsonl') ?? '').message.usage.output_tokens).toBe(900)
   await w.clock.advance(300 * MIN)
   expect(w.forks).toBe(1)
+})
+
+test('the idle note is announced, with a system notification only on a Mac', async ($, on) => {
+  const w = world(on, { home: '/Users/k', cwd: '/w/site' })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.logs.at(-1)).toContain('/Users/k/.claude/handoffs/warm-s1.md')
+  expect(w.processes.length).toBe(1)
+  expect(w.processes[0]?.[0]).toBe('osascript')
+  expect(w.processes[0]?.at(-1)).toContain('site')
+})
+
+test('a failed note is tried once more', async ($, on) => {
+  const w = world(on, { failures: 1 })
+  await turn($, w)
+  await w.clock.advance(54 * MIN)
+  await w.clock.advance(MIN)
+  expect(w.forks).toBe(2)
+  expect(w.files.has(NOTE)).toBe(true)
+})
+
+test('a note that fails twice is reported, and the trace says why', async ($, on) => {
+  const w = world(on, { failures: 9 })
+  await turn($, w)
+  await w.clock.advance(54 * MIN)
+  await w.clock.advance(MIN)
+  expect(w.forks).toBe(2)
+  expect(w.logs.some((line) => line.includes('overloaded'))).toBe(true)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('overloaded')
+})
+
+test('a note that is not wanted leaves its reason in the trace', async ($, on) => {
+  const w = world(on, { tokens: 20_000 })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('context 20000')
+})
+
+test('elsewhere the note is announced in the conversation alone', async ($, on) => {
+  const w = world(on)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.logs.at(-1)).toContain(NOTE)
+  expect(w.processes.length).toBe(0)
+})
+
+test('in bb the context is cleared once cold, and the next prompt carries the note', async ($, on) => {
+  const w = world(on, { bb: true })
+  await turn($, w)
+  await w.clock.advance(60 * MIN)
+  expect(w.forks).toBe(1)
+  // Still warm: the whole conversation stays.
+  expect(w.commands).toEqual([])
+  await w.clock.advance(120 * MIN)
+  expect(w.commands).toEqual(['clear'])
+  await type($, 'what is left?')
+  expect(w.submitted.at(-1)).toContain(NOTE)
+  expect(w.submitted.at(-1)).toContain('what is left?')
+  await type($, 'and then?')
+  expect(w.submitted.at(-1)).toBe('and then?')
+  expect(w.questions.length).toBe(0)
+})
+
+test('in bb "stay" and a background command keep the context', async ($, on) => {
+  const w = world(on, { bb: true })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'started' }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
+  await turn($, w)
+  await w.clock.advance(240 * MIN)
+  expect(w.commands).toEqual([])
+  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'task-notification' } } as never)
+  await turn($, w)
+  await w.clock.advance(240 * MIN)
+  expect(w.commands).toEqual(['clear'])
+  await $.command.run({ command: 'warm-handoff', args: 'stay' })
+  await turn($, w)
+  await w.clock.advance(240 * MIN)
+  expect(w.commands).toEqual(['clear'])
+})
+
+test('in bb the third compaction gives way to a cleared context', async ($, on) => {
+  const w = world(on, { bb: true, tokens: 390_000 })
+  for (let i = 0; i < 3; i++) await compact($)
+  await turn($, w)
+  await settle(w)
+  expect(w.commands).toEqual(['clear'])
+  await type($, 'next thing')
+  expect(w.submitted.at(-1)).toContain(NOTE)
+})
+
+test('in bb the command opens the clean context at once', async ($, on) => {
+  const w = world(on, { bb: true })
+  await turn($, w)
+  await $.command.run({ command: 'warm-handoff', args: '' })
+  await w.clock.settle()
+  expect(w.questions.length).toBe(0)
+  expect(w.commands).toEqual(['clear'])
 })
 
 test('a new turn puts it off', async ($, on) => {
