@@ -14,7 +14,7 @@ On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from 
 
 It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
 
-In the bb cockpit a mod's questions and lines are not shown. There the context is cleared by itself once the cache is cold, or in place of the third compaction, and your next message starts from the note in the same thread. A background command, a monitor or a schedule still at work holds this back, and so does `/warm-handoff stay`.
+In the bb cockpit a mod's questions and lines are not shown. There the context is cleared as soon as the note is written, before bb stops the idle agent, or in place of the third compaction, and your next message starts from the note in the same thread. A background command, a monitor or a schedule still at work holds this back, and so does `/warm-handoff stay`.
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
 

@@ -137,13 +137,14 @@ test('elsewhere the note is announced in the conversation alone', async ($, on) 
   expect(w.processes.length).toBe(0)
 })
 
-test('in bb the context is cleared once cold, and the next prompt carries the note', async ($, on) => {
+test('in bb the context is cleared with the note, before bb stops the process, and the next prompt carries the note', async ($, on) => {
   const w = world(on, { bb: true })
   await turn($, w)
-  await w.clock.advance(60 * MIN)
-  expect(w.forks).toBe(1)
-  // Still warm: the whole conversation stays.
+  await w.clock.advance(50 * MIN)
   expect(w.commands).toEqual([])
+  await w.clock.advance(5 * MIN)
+  expect(w.forks).toBe(1)
+  expect(w.commands).toEqual(['clear'])
   await w.clock.advance(120 * MIN)
   expect(w.commands).toEqual(['clear'])
   await type($, 'what is left?')
@@ -156,12 +157,13 @@ test('in bb the context is cleared once cold, and the next prompt carries the no
 
 test('in bb "stay" and a background command keep the context', async ($, on) => {
   const w = world(on, { bb: true })
-  on('tool.call', { tool: 'Bash' }, () => ({ result: 'started' }) as never)
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
   await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
   await turn($, w)
   await w.clock.advance(240 * MIN)
   expect(w.commands).toEqual([])
-  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'task-notification' } } as never)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('context kept: background work b1')
+  await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
   await turn($, w)
   await w.clock.advance(240 * MIN)
   expect(w.commands).toEqual(['clear'])

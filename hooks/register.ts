@@ -59,8 +59,8 @@ interface Run {
   stay: boolean
   /** A compaction was put off: this session ends with the turn under way. */
   due: boolean
-  /** Background commands not yet reported back; clearing the context would leave their results without a reader. */
-  background: number
+  /** Background commands and monitors not yet finished; clearing the context would leave their results without a reader. */
+  background: Set<string>
   /** Something that wakes the session by itself was set up here. */
   wakes: boolean
   /** Counts turns, so a note finished after a new turn began is not taken for current. */
@@ -72,6 +72,14 @@ type Written = { path: string; says: string } | { path: null; says: string }
 const markKey = (session: string) => `s:${session}`
 const nextKey = (session: string) => `n:${session}`
 const countKey = (session: string) => `c:${session}`
+
+/** Takes finished background work off the list. A monitor also reports along the way, without a status. */
+function finished(run: Run, text: string): void {
+  for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
+    const id = /<task-id>(\w+)/.exec(note)?.[1]
+    if (id && note.includes('<status>')) run.background.delete(id)
+  }
+}
 
 async function readMark($: Engine): Promise<Mark | null> {
   return ((await $.store.get(markKey(await $.session.id()))) as Mark | undefined) ?? null
@@ -155,20 +163,23 @@ async function due($: Engine, run: Run): Promise<void> {
   }
   await trace($, 'note written')
   if (!(await inBb($))) return announce($, run, note.path)
-  const expiresAt = (await readMark($))?.expiresAt
-  if (!expiresAt) return
-  const { path } = note
-  run.timer = $.clock.after(Math.max(0, expiresAt - (await $.clock.now())) + 1000, () => void park($, run, path).catch((error) => $.ui.log(`warm-handoff: ${String(error)}`)))
+  // bb stops an agent's process within minutes of an hour's silence, and a timer dies with it: move now or never.
+  await park($, run, note.path)
 }
 
 /** bb: a clean context now; the next prompt, whoever sends it, starts from the note. */
 async function park($: Engine, run: Run, path: string): Promise<void> {
-  if (run.stay || run.background > 0 || run.wakes || !(await readMark($))) return
   const agents = await $.agent.list().catch(() => [])
-  if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
+  const held = run.stay ? 'asked to stay'
+    : run.background.size > 0 ? `background work ${[...run.background].join(', ')}`
+    : run.wakes ? 'a schedule'
+    : agents.some((agent) => agent.status === 'running' || agent.status === 'pending') ? 'subagents at work'
+    : (await readMark($)) ? null : 'a new turn began'
+  if (held) return trace($, `context kept: ${held}`)
   await $.command.run({ command: 'clear' })
   run.due = false
   await $.store.set(nextKey(await $.session.id()), path)
+  await trace($, 'context cleared')
 }
 
 /** Says that an idle session got its note: a line in the conversation and, on a Mac, a system notification. */
@@ -293,7 +304,7 @@ export const register: Register = (on, options) => {
     busy: false,
     stay: false,
     due: false,
-    background: 0,
+    background: new Set(),
     wakes: false,
     turn: 0,
   }
@@ -361,14 +372,18 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: ['Bash', 'Monitor', 'CronCreate', 'ScheduleWakeup'] }, async ($, e, next) => {
     const result = await next(e)
-    if (e.tool !== 'Bash') run.wakes = true
+    if (e.tool === 'CronCreate' || e.tool === 'ScheduleWakeup') run.wakes = true
     // A slow command can also be moved to the background on its own.
-    else if (e.run_in_background || /"backgroundTaskId":|moved to the background \(ID/.test(JSON.stringify(result ?? '').slice(0, 2000))) run.background += 1
+    else {
+      const { backgroundTaskId, taskId } = ((result as { result?: unknown }).result ?? {}) as { backgroundTaskId?: string; taskId?: string }
+      const id = e.tool === 'Monitor' ? taskId : backgroundTaskId
+      if (id) run.background.add(id)
+    }
     return result
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (e.origin.kind === 'task-notification') run.background = Math.max(0, run.background - 1)
+    if (e.origin.kind === 'task-notification') finished(run, e.text)
     if (await inBb($)) {
       const key = nextKey(await $.session.id())
       const path = (await $.store.get(key)) as string | undefined
