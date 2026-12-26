@@ -20,6 +20,7 @@ In the bb cockpit a mod's questions are not shown, so there it works by itself i
 
 - After an idle hour or on `/warm-handoff`, the context is cleared once the note is written. Nothing is started; your next message starts from the note. The thread shows a line that says so, if the companion mod `warm-handoff-notice` is linked (see Install). A child thread stays silent after an idle hour, because a finished turn would wake its parent.
 - In place of the third compaction, the work goes on in the clean context without waiting for you. The agent is told that the mod sent this message and that the note gives no new approval, so an open question still waits for you.
+- A thread that was handed off gets ♻️ before its title, so the sidebar shows it, child threads included.
 - `/warm-handoff stay` holds all of this back.
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
@@ -73,6 +74,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |
 | `notify` | `true` | A Mac notification when an idle session gets its note |
+| `markTitle` | `true` | ♻️ before the title of a bb thread that was handed off |
 | `language` | `en` | `en` or `ru`, for the mod's own lines. The note follows the conversation |
 
 ## What the note holds

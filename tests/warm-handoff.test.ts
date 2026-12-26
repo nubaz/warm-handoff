@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
+function world(on: On, opts: { title?: string; tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
@@ -26,7 +26,7 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
   })
   on('process.run', ($, e) => {
     w.processes.push(e.argv as string[])
-    return { value: { exitCode: 0, stdout: JSON.stringify({ parentThreadId: opts.parent ?? null }), stderr: '' } } as never
+    return { value: { exitCode: 0, stdout: JSON.stringify({ title: opts.title ?? 'Plan', parentThreadId: opts.parent ?? null }), stderr: '' } } as never
   })
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: opts.cwd ?? '/w' }))
@@ -167,6 +167,21 @@ test('a child thread in bb is parked without a word, so its parent is not woken'
   await w.clock.advance(55 * MIN)
   expect(w.commands).toEqual(['clear'])
   expect(w.submitted).toEqual([])
+})
+
+test('in bb the title of a handed off thread is marked, once, for a child thread too', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_0' })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.processes.at(-1)).toEqual(['bb', 'thread', 'update', 'thr_1', '--title', '♻️ Plan'])
+})
+
+test('in bb a marked title is left alone', async ($, on) => {
+  const w = world(on, { bb: true, title: '♻️ Plan' })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+  expect(w.processes.filter((argv) => argv[2] === 'update')).toEqual([])
 })
 
 test('in bb a background command keeps the context and its cache warm, for six hours', async ($, on) => {

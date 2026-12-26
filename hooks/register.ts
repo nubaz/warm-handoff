@@ -32,6 +32,7 @@ const FORK_TIMEOUT_MS = 5 * MIN
 const RETRY_MS = 20_000
 /** A message typed while the note was being written is delivered first and calls the clear off. */
 const SETTLE_MS = 300
+const MARK = '♻️'
 /** A read keeps the one-hour cache for another hour. */
 const CACHE_MS = 60 * MIN
 /** The companion mod's command: a mod does not hear a command it runs itself. */
@@ -63,6 +64,7 @@ interface Run {
   compactions: number
   skipFolders: string[]
   notify: boolean
+  markTitle: boolean
   text: Text
   timer: { cancel: () => void } | null
   busy: boolean
@@ -269,6 +271,8 @@ async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | '
     } else if (!quiet && run.waiting === 0 && !run.inTurn && run.turn === now) {
       await $.command.run({ command: NOTICE, args: run.text.parked(path, true) })
     }
+    // Last and beside the rest: nobody waits for a title.
+    void markTitle($, run)
   } finally {
     done()
     run.parking = null
@@ -290,14 +294,28 @@ function fresh(run: Run): void {
 }
 
 async function isChild($: Engine): Promise<boolean> {
+  // Unknown counts as a child: a missing line costs less than waking a parent.
+  const thread = await bbThread($)
+  return !thread || Boolean(thread.parentThreadId)
+}
+
+async function bbThread($: Engine): Promise<{ id: string; title?: string | null; parentThreadId?: string | null } | null> {
   try {
-    const { stdout } = await $.process.run(['bb', 'thread', 'show', (await $.env.get('BB_THREAD_ID')) ?? '', '--json'])
-    const shown = JSON.parse(stdout) as { parentThreadId?: string | null; thread?: { parentThreadId?: string | null } }
-    return Boolean((shown.thread ?? shown).parentThreadId)
+    const id = (await $.env.get('BB_THREAD_ID')) ?? ''
+    const { stdout } = await $.process.run(['bb', 'thread', 'show', id, '--json'])
+    const shown = JSON.parse(stdout) as { title?: string | null; parentThreadId?: string | null; thread?: { title?: string | null; parentThreadId?: string | null } }
+    return { ...(shown.thread ?? shown), id }
   } catch {
-    // Unknown counts as a child: a missing line costs less than waking a parent.
-    return true
+    return null
   }
+}
+
+/** The sidebar shows only a thread's title, so the title says that this thread was handed off. */
+async function markTitle($: Engine, run: Run): Promise<void> {
+  if (!run.markTitle) return
+  const thread = await bbThread($)
+  if (!thread?.title || thread.title.startsWith(MARK)) return
+  await $.process.run(['bb', 'thread', 'update', thread.id, '--title', `${MARK} ${thread.title}`]).catch(() => null)
 }
 
 /** Says that an idle session got its note: a line in the conversation and, on a Mac, a system notification. */
@@ -421,6 +439,7 @@ export const register: Register = (on, options) => {
     compactions: number('compactions', 2),
     skipFolders: String(options.skipFolders ?? '').split(',').map((f) => f.trim().replace(/\/+$/, '')).filter(Boolean),
     notify: options.notify !== false,
+    markTitle: options.markTitle !== false,
     text: textFor(String(options.language ?? 'en')),
     timer: null,
     busy: false,
