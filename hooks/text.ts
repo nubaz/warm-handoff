@@ -27,6 +27,9 @@ Answer with one Markdown document and nothing else, in the language the person u
 Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Where the project keeps its own state or plan files, name them and say only what they do not hold yet. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.`
 }
 
+/** Sent only to read the cache; the answer is thrown away. */
+export const KEEP_WARM = 'Do not continue the task and do not call tools. Answer with the single word: ok'
+
 const EN = {
   command: 'Write a handoff note while the cache is warm; text after it says what the next session is for',
   busy: 'A note is already being written.',
@@ -51,6 +54,10 @@ const EN = {
   start: (path: string, text: string) =>
     `Read ${path}: it is the handoff from the previous session. Open the old conversation only if a particular detail is missing.\n\n${text ? `My message:\n${text}` : 'Go on from its next step. If that step waits for me, say in a few lines where things stand and what you need from me.'}`,
   notOpened: (why: string, path: string) => `The clean context did not open: ${why}. The note: ${path}`,
+  parked: (path: string, idle: boolean) =>
+    `${idle ? 'This thread was idle for almost an hour and its cache was about to go cold. ' : ''}The handoff is written: ${path}\n\nThe context of this thread is now clean, and nothing was started. To go on:\n- here: just write a message, the agent reads the handoff first;\n- in another thread: send "Read ${path} and go on."`,
+  kept: (path: string) =>
+    `The handoff is written: ${path}\n\nThe context stays as it is, because background work is still running here and its result would be lost. Call /warm-handoff again when it is done.\nFor another thread: "Read ${path} and go on."`,
   missed: 'The note missed the cache; automatic notes are off until this session restarts.',
 }
 
@@ -77,6 +84,10 @@ const RU: typeof EN = {
   start: (path, text) =>
     `Прочитай ${path}: это передача из прошлой сессии. Старый разговор открывай, только если не хватает конкретной детали.\n\n${text ? `Моё сообщение:\n${text}` : 'Продолжай со следующего шага. Если он ждёт меня, скажи в нескольких строках, на чём остановились и что нужно от меня.'}`,
   notOpened: (why, path) => `Чистый контекст не открылся: ${why}. Передача: ${path}`,
+  parked: (path, idle) =>
+    `${idle ? 'Тред простоял почти час, кэш вот-вот остыл бы. ' : ''}Передача записана: ${path}\n\nКонтекст этого треда теперь чистый, ничего не запущено. Как продолжить:\n- здесь: просто напиши сообщение, агент сначала прочитает передачу;\n- в другом треде: отправь туда «Прочитай ${path} и продолжай работу».`,
+  kept: (path) =>
+    `Передача записана: ${path}\n\nКонтекст оставлен как есть: здесь ещё идёт фоновая работа, её результат потерялся бы. Когда она закончится, вызови /warm-handoff ещё раз.\nДля другого треда: «Прочитай ${path} и продолжай работу».`,
   missed: 'Передача не попала в кэш; автоматические передачи выключены, пока сессия не перезапустится.',
 }
 

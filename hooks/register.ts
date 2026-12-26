@@ -12,6 +12,8 @@
  *     That compaction is put off, the turn under way finishes, and the next
  *     message goes to a clean context;
  *   - on /warm-handoff.
+ * While a background command, a monitor, a schedule or subagents are at work, the
+ * session is kept, and its cache is kept warm for up to `keepWarmHours`.
  *
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest.
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
@@ -20,7 +22,7 @@
  *          why a note was or was not written.
  */
 import type { EngineInterface as Engine, ModelForkResult, Register } from 'claude-code'
-import { notePrompt, textFor } from './text'
+import { KEEP_WARM, notePrompt, textFor } from './text'
 import type { Text } from './text'
 
 const MIN = 60_000
@@ -28,6 +30,12 @@ const MIN = 60_000
 const TOO_LATE_MS = 45_000
 const FORK_TIMEOUT_MS = 5 * MIN
 const RETRY_MS = 20_000
+/** A message typed while the note was being written is delivered first and calls the clear off. */
+const SETTLE_MS = 300
+/** A read keeps the one-hour cache for another hour. */
+const CACHE_MS = 60 * MIN
+/** The companion mod's command: a mod does not hear a command it runs itself. */
+const NOTICE = 'handoff-notice'
 const TRACE_LINES = 500
 /** Up to this share of the model's own window a due compaction is put off. */
 const ROOM = 0.8
@@ -47,6 +55,8 @@ interface Mark {
 
 interface Run {
   enabled: boolean
+  /** What the option says; `enabled` also goes off when a request misses the cache. */
+  wanted: boolean
   minTokens: number
   leadMs: number
   maxLimitPercent: number
@@ -61,8 +71,19 @@ interface Run {
   due: boolean
   /** Background commands and monitors not yet finished; clearing the context would leave their results without a reader. */
   background: Set<string>
-  /** Something that wakes the session by itself was set up here. */
-  wakes: boolean
+  /** Schedules that wake the session by themselves, and until when a one-time wakeup is due. */
+  crons: number
+  wakeUntil: number
+  /** How long after the last turn the cache is kept warm for work still running. */
+  keepWarmMs: number
+  /** When the last turn ended, and until when a forked request has kept the cache since. */
+  endedAt: number
+  warmUntil: number
+  /** A turn is under way. */
+  inTurn: boolean
+  /** The context is being cleared; a prompt that comes meanwhile waits for it. */
+  parking: Promise<void> | null
+  waiting: number
   /** Counts turns, so a note finished after a new turn began is not taken for current. */
   turn: number
 }
@@ -123,6 +144,19 @@ async function trace($: Engine, what: string): Promise<void> {
   }
 }
 
+/** When the cache goes cold: the engine's own time, or later when a forked request has read it since. */
+async function coldAt($: Engine, run: Run): Promise<number> {
+  return Math.max((await $.session.usage()).promptCache?.expiresAt ?? 0, run.warmUntil)
+}
+
+/** Work that ends in this session and would lose its reader in a clean context. Null when there is none. */
+async function working($: Engine, run: Run): Promise<string | null> {
+  if (run.background.size > 0) return `background work ${[...run.background].join(', ')}`
+  if (run.crons > 0 || (await $.clock.now()) < run.wakeUntil) return 'a schedule'
+  const agents = await $.agent.list().catch(() => [])
+  return agents.some((agent) => agent.status === 'running' || agent.status === 'pending') ? 'subagents at work' : null
+}
+
 /** Sets the timer for the idle note, from the engine's own expiry time. */
 async function arm($: Engine, run: Run): Promise<void> {
   run.timer?.cancel()
@@ -131,7 +165,7 @@ async function arm($: Engine, run: Run): Promise<void> {
   const cache = (await $.session.usage()).promptCache
   // A five-minute cache would mean a note in every short pause.
   if (!cache?.expiresAt || cache.ttl !== '1h') return trace($, `no timer: cache ${cache?.ttl ?? 'unknown'}, expires ${cache?.expiresAt ?? 'unknown'}`)
-  const left = cache.expiresAt - (await $.clock.now())
+  const left = (await coldAt($, run)) - (await $.clock.now())
   if (left < TOO_LATE_MS) return trace($, `no timer: ${Math.round(left / 1000)} s left`)
   const wait = Math.max(0, left - run.leadMs)
   run.timer = $.clock.after(wait, () => void due($, run).catch((error) => trace($, `failed: ${String(error)}`)))
@@ -141,20 +175,26 @@ async function arm($: Engine, run: Run): Promise<void> {
 /** The timer fired: write the note if it is still wanted, or wait again if the cache was read meanwhile. */
 async function due($: Engine, run: Run): Promise<void> {
   run.timer = null
-  const left = ((await $.session.usage()).promptCache?.expiresAt ?? 0) - (await $.clock.now())
+  const left = (await coldAt($, run)) - (await $.clock.now())
   // The machine slept through the moment: the cache is gone, and a note now would cost what it is meant to save.
   if (left < TOO_LATE_MS) return trace($, `too late: ${Math.round(left / 1000)} s left`)
   if (left > run.leadMs + MIN / 2) return arm($, run)
   const why = await unwanted($, run)
   if (why) return trace($, `not wanted: ${why}`)
-  if (await readMark($)) return trace($, 'a note is already there')
   const turn = run.turn
+  const old = await readMark($)
+  if (old) {
+    if (!run.stay && (await working($, run))) return keepWarm($, run, turn)
+    await trace($, 'a note is already there')
+    if ((await inBb($)) && !run.stay) await park($, run, old.path, 'idle', turn)
+    return
+  }
   let note = await write($, run, '', false)
   if (!note.path && run.enabled && run.turn === turn) {
     await trace($, `first try: ${note.says}`)
     await $.clock.sleep(RETRY_MS)
     if (run.turn !== turn) return
-    if (((await $.session.usage()).promptCache?.expiresAt ?? 0) - (await $.clock.now()) > TOO_LATE_MS) note = await write($, run, '', false)
+    if ((await coldAt($, run)) - (await $.clock.now()) > TOO_LATE_MS) note = await write($, run, '', false)
   }
   if (!note.path) {
     await trace($, note.says)
@@ -162,24 +202,102 @@ async function due($: Engine, run: Run): Promise<void> {
     return
   }
   await trace($, 'note written')
+  const work = run.stay ? null : await working($, run)
+  if (work) {
+    // The note stays as a safety net; its request has just kept the cache for another hour.
+    await trace($, `context kept: ${work}`)
+    if (run.turn === turn) rearm($, run)
+    return
+  }
   if (!(await inBb($))) return announce($, run, note.path)
   // bb stops an agent's process within minutes of an hour's silence, and a timer dies with it: move now or never.
-  await park($, run, note.path)
+  await park($, run, note.path, 'idle', turn)
 }
 
-/** bb: a clean context now; the next prompt, whoever sends it, starts from the note. */
-async function park($: Engine, run: Run, path: string): Promise<void> {
-  const agents = await $.agent.list().catch(() => [])
-  const held = run.stay ? 'asked to stay'
-    : run.background.size > 0 ? `background work ${[...run.background].join(', ')}`
-    : run.wakes ? 'a schedule'
-    : agents.some((agent) => agent.status === 'running' || agent.status === 'pending') ? 'subagents at work'
-    : (await readMark($)) ? null : 'a new turn began'
-  if (held) return trace($, `context kept: ${held}`)
-  await $.command.run({ command: 'clear' })
+function rearm($: Engine, run: Run): void {
+  run.timer?.cancel()
+  run.timer = $.clock.after(CACHE_MS - run.leadMs, () => void due($, run).catch((error) => trace($, `failed: ${String(error)}`)))
+}
+
+/** The session waits for its own work and will be needed again: one short forked request reads the cache and keeps it. */
+async function keepWarm($: Engine, run: Run, turn: number): Promise<void> {
+  if ((await $.clock.now()) - run.endedAt > run.keepWarmMs) return trace($, 'cache left to go cold: the work takes too long')
+  run.busy = true
+  try {
+    const session = await $.session.id()
+    const reply: ModelForkResult | null | void = await Promise.race([$.model.fork({ prompt: KEEP_WARM }), $.clock.sleep(MIN)])
+    if (!reply || !reply.isAnswered) return await trace($, `cache not kept: ${reply ? reply.reason : 'timeout'}`)
+    const at = await $.clock.now()
+    await logSpend($, (await $.env.get('HOME')) ?? '', session, (await $.session.model()) ?? 'unknown', at, reply.usage)
+    if (run.turn !== turn || (await $.session.id()) !== session) return
+    if (reply.usage.cache_creation_input_tokens > reply.usage.cache_read_input_tokens) {
+      run.enabled = false
+      return await trace($, 'cache missed; automatic work is off for this session')
+    }
+    run.warmUntil = at + CACHE_MS
+    await trace($, 'cache kept warm')
+    if (run.turn === turn) rearm($, run)
+  } finally {
+    run.busy = false
+  }
+}
+
+/**
+ * bb: a clean context now, in the same thread. After an idle hour or on the command it
+ * waits, and the next prompt, whoever sends it, starts from the note. A full session was
+ * in the middle of its work, so there the work goes on by itself.
+ */
+async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | 'full', turn: number): Promise<void> {
+  let done = () => {}
+  run.parking = new Promise((resolve) => (done = resolve))
+  try {
+    // A finished turn in a child thread wakes its parent, so only a thread of its own says that it was parked.
+    const quiet = why !== 'idle' || (await isChild($))
+    const held = run.stay ? 'asked to stay' : await working($, run)
+    if (held) return await trace($, `context kept: ${held}`)
+    if (run.inTurn || run.waiting > 0 || run.turn !== turn) return await trace($, 'context kept: a new turn began')
+    await $.command.run({ command: 'clear' })
+    fresh(run)
+    const now = run.turn
+    if (why !== 'full') await $.store.set(nextKey(await $.session.id()), path)
+    await trace($, why === 'full' ? 'context cleared, going on' : 'context cleared')
+    if (why === 'full') {
+      // Sent first, then waiting prompts may go: they join the work that has the note.
+      const sent = $.prompt.submit({ text: run.text.start(path, ''), asUser: true })
+      done()
+      await sent
+    } else if (!quiet && run.waiting === 0 && !run.inTurn && run.turn === now) {
+      await $.command.run({ command: NOTICE, args: run.text.parked(path, true) })
+    }
+  } finally {
+    done()
+    run.parking = null
+  }
+}
+
+/** Nothing measured in the old context holds in the new one. */
+function fresh(run: Run): void {
+  run.timer?.cancel()
+  run.timer = null
   run.due = false
-  await $.store.set(nextKey(await $.session.id()), path)
-  await trace($, 'context cleared')
+  run.warmUntil = 0
+  run.endedAt = 0
+  run.background.clear()
+  run.crons = 0
+  run.wakeUntil = 0
+  run.enabled = run.wanted
+  run.turn += 1
+}
+
+async function isChild($: Engine): Promise<boolean> {
+  try {
+    const { stdout } = await $.process.run(['bb', 'thread', 'show', (await $.env.get('BB_THREAD_ID')) ?? '', '--json'])
+    const shown = JSON.parse(stdout) as { parentThreadId?: string | null; thread?: { parentThreadId?: string | null } }
+    return Boolean((shown.thread ?? shown).parentThreadId)
+  } catch {
+    // Unknown counts as a child: a missing line costs less than waking a parent.
+    return true
+  }
 }
 
 /** Says that an idle session got its note: a line in the conversation and, on a Mac, a system notification. */
@@ -203,22 +321,23 @@ async function leaving($: Engine, run: Run): Promise<boolean> {
 
 /** A turn ended in a session whose time is up: the note is written now, while the cache is warm. */
 async function leaveWhenFull($: Engine, run: Run): Promise<void> {
+  if (run.inTurn) return
   const count = await readCount($)
   // Past the allowed count, a compaction went ahead for want of room.
   if (run.stay || (!run.due && count <= run.compactions) || (await unwanted($, run))) return
-  // A clean context would cut off subagents still at work; the turn that takes their results asks again.
-  const agents = await $.agent.list().catch(() => [])
-  if (agents.some((agent) => agent.status === 'running' || agent.status === 'pending')) return
+  // A clean context would cut off work still running; the turn that takes its results asks again.
+  if (await working($, run)) return
   const turn = run.turn
   const note = await write($, run, '', true)
   if (!note.path || run.turn !== turn) return
-  if (await inBb($)) return park($, run, note.path)
+  if (await inBb($)) return park($, run, note.path, 'full', turn)
   $.ui.log(run.text.full(count))
 }
 
 /** One forked request, its answer saved as the note. */
 async function write($: Engine, run: Run, focus: string, full: boolean): Promise<Written> {
   const none = (why: string): Written => ({ path: null, says: run.text.failed(why) })
+  if (run.busy) return { path: null, says: run.text.busy }
   run.busy = true
   const turn = run.turn
   try {
@@ -234,18 +353,20 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     const at = await $.clock.now()
     await logSpend($, home, session, model, at, reply.usage)
     const { cache_read_input_tokens: read, cache_creation_input_tokens: wrote, output_tokens: out } = reply.usage
+    if (run.turn !== turn || (await $.session.id()) !== session) return none('the conversation moved on')
     if (wrote > read) {
       // The fork missed the cache, so the note cost what it is meant to save. Once is enough.
       run.enabled = false
       $.ui.log(run.text.missed)
     }
+    else run.warmUntil = at + CACHE_MS
     if (!reply.text.trim()) return none('empty answer')
     if (run.turn !== turn || (await $.session.id()) !== session) return none('the conversation moved on')
     const path = `${home}/.claude/handoffs/warm-${session}.md`
     const cwd = await $.session.cwd()
     await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session} -->\n\n${reply.text.trim()}\n`)
     // The fork read the cache, which keeps it alive for another hour.
-    const expiresAt = (await $.session.usage()).promptCache?.expiresAt ?? before.promptCache?.expiresAt ?? at
+    const expiresAt = (await coldAt($, run)) || before.promptCache?.expiresAt || at
     const mark: Mark = { path, writtenAt: at, expiresAt, tokens: before.context.tokens ?? 0, full }
     if (run.turn === turn) await $.store.set(markKey(session), mark)
     return { path, says: run.text.written(path, read, wrote, out) }
@@ -281,8 +402,8 @@ async function continueFresh($: Engine, run: Run, path: string, text: string): P
     // A dropped prompt goes back into the box, and it is about to be sent from here.
     const box = await $.prompt.read().catch(() => null)
     if (text && box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
+    fresh(run)
     run.stay = false
-    run.due = false
     await $.prompt.submit({ text: run.text.start(path, text), asUser: true })
   } catch (error) {
     $.ui.log(run.text.notOpened(String(error).slice(0, 120), path))
@@ -293,6 +414,7 @@ export const register: Register = (on, options) => {
   const number = (key: string, fallback: number) => (typeof options[key] === 'number' ? (options[key] as number) : fallback)
   const run: Run = {
     enabled: options.enabled !== false,
+    wanted: options.enabled !== false,
     minTokens: number('minTokens', 50_000),
     leadMs: number('leadMinutes', 6) * MIN,
     maxLimitPercent: number('maxLimitPercent', 95),
@@ -305,7 +427,14 @@ export const register: Register = (on, options) => {
     stay: false,
     due: false,
     background: new Set(),
-    wakes: false,
+    crons: 0,
+    wakeUntil: 0,
+    keepWarmMs: number('keepWarmHours', 6) * 60 * MIN,
+    endedAt: 0,
+    warmUntil: 0,
+    inTurn: false,
+    parking: null,
+    waiting: 0,
     turn: 0,
   }
 
@@ -325,10 +454,21 @@ export const register: Register = (on, options) => {
     if (run.busy) return { text: run.text.busy }
     const note = await write($, run, focus, false)
     const { path } = note
+    if (path && (await inBb($))) {
+      const work = await working($, run)
+      if (work) return { text: run.text.kept(path) }
+      run.stay = false
+      // Set before the reply is out, so that a quick next prompt waits for the clean context.
+      const parked = new Promise<void>((resolve) => {
+        const turn = run.turn
+        $.clock.after(SETTLE_MS, () => void park($, run, path, 'asked', turn).then(resolve, (error) => trace($, `failed: ${String(error)}`).then(resolve)))
+      })
+      run.parking = parked
+      void parked.then(() => run.parking === parked && (run.parking = null))
+      return { text: run.text.parked(path, false) }
+    }
     if (path) {
-      const answer = (await inBb($))
-        ? run.text.clean
-        : await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)
+      const answer = await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)
       if (answer === run.text.clean) $.clock.after(0, () => void continueFresh($, run, path, ''))
     }
     return { text: note.says }
@@ -337,6 +477,7 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
       run.turn += 1
+      run.inTurn = true
       run.timer?.cancel()
       run.timer = null
     }
@@ -346,8 +487,11 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     if (!e.agentId) {
+      run.inTurn = false
       // The conversation has moved past any earlier note.
       await $.store.delete(markKey(await $.session.id()))
+      run.endedAt = await $.clock.now()
+      run.warmUntil = 0
       await arm($, run)
       // Beside the turn's end, so the person is not kept waiting for the note.
       $.clock.after(0, () => void leaveWhenFull($, run).catch((error) => $.ui.log(`warm-handoff: ${String(error)}`)))
@@ -370,9 +514,16 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  on('tool.call', { tool: ['Bash', 'Monitor', 'CronCreate', 'ScheduleWakeup'] }, async ($, e, next) => {
+  on('tool.call', { tool: ['Bash', 'Monitor', 'CronCreate', 'CronDelete', 'ScheduleWakeup'] }, async ($, e, next) => {
     const result = await next(e)
-    if (e.tool === 'CronCreate' || e.tool === 'ScheduleWakeup') run.wakes = true
+    // What a subagent starts reports to the subagent.
+    if (e.agentId) return result
+    if (e.tool === 'CronCreate') run.crons += 1
+    else if (e.tool === 'CronDelete') run.crons = Math.max(0, run.crons - 1)
+    else if (e.tool === 'ScheduleWakeup') {
+      const { stop, delaySeconds } = e as { stop?: boolean; delaySeconds?: number }
+      run.wakeUntil = stop ? 0 : (await $.clock.now()) + (delaySeconds ?? 3600) * 1000 + MIN
+    }
     // A slow command can also be moved to the background on its own.
     else {
       const { backgroundTaskId, taskId } = ((result as { result?: unknown }).result ?? {}) as { backgroundTaskId?: string; taskId?: string }
@@ -384,20 +535,33 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     if (e.origin.kind === 'task-notification') finished(run, e.text)
-    if (await inBb($)) {
-      const key = nextKey(await $.session.id())
-      const path = (await $.store.get(key)) as string | undefined
-      if (!path || e.command || e.text.trimStart().startsWith('/')) return next(e)
-      await $.store.delete(key)
-      return next({ ...e, text: run.text.start(path, e.text) })
+    // Counted from the first moment, so that a clear is not decided while this message is on its way.
+    run.waiting += 1
+    let prompt: typeof e | null = null
+    try {
+      if (await inBb($)) {
+        prompt = e
+        // Before the clear, the person's message wins: it goes to the old context, still warm. After it, the note
+        // is a moment away. Never wait without an end: the clear itself may be queued behind this prompt.
+        if (run.parking) await Promise.race([run.parking, $.clock.sleep(3000)])
+        const key = nextKey(await $.session.id())
+        const path = (await $.store.get(key)) as string | undefined
+        if (path && !e.command && !e.text.trimStart().startsWith('/')) {
+          await $.store.delete(key)
+          prompt = { ...e, text: run.text.start(path, e.text) }
+        }
+      }
+    } finally {
+      run.waiting -= 1
     }
+    if (prompt) return next(prompt)
     if (e.command || e.attachments?.length || e.text.trimStart().startsWith('/') || !FROM_A_PERSON.has(e.origin.kind)) return next(e)
     const mark = await readMark($)
     if (!mark || !(await $.fs.exists(mark.path))) return next(e)
     const { path } = mark
     if (!mark.full) {
-      const expiresAt = (await $.session.usage()).promptCache?.expiresAt ?? mark.expiresAt
-      if ((await $.clock.now()) < expiresAt) return next(e)
+      const expiresAt = Math.max(await coldAt($, run), mark.expiresAt)
+      if ((await $.clock.now()) < expiresAt || (await working($, run))) return next(e)
       const time = new Date(mark.writtenAt).toTimeString().slice(0, 5)
       const tokens = `${Math.round(mark.tokens / 1000)}k`
       const question = run.text.cold(tokens, await shareOf($, run, mark.tokens), time)

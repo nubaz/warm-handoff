@@ -4,13 +4,13 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; agents?: string[]; failures?: number } = {}) {
+function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
   const commands: string[] = []
   const questions: string[] = []
-  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], processes: [] as string[][], prompts: [] as string[], forks: 0, expiresAt: 0 }
+  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], gate: null as Promise<void> | null, processes: [] as string[][], prompts: [] as string[], forks: 0, expiresAt: 0 }
   mock.store(on, {})
   on('fs.exists', ($, e) => ({ value: files.has(e.path) }))
   on('fs.read', ($, e) => ({ value: files.get(e.path) ?? '' }))
@@ -18,10 +18,15 @@ function world(on: On, opts: { tokens?: number; ttl?: '5m' | '1h'; used?: number
     files.set(e.path, String(e.text))
     return { value: undefined }
   })
-  on('env.get', ($, e) => ({ value: e.name === 'BB_THREAD_ID' ? (opts.bb ? 'thr_1' : undefined) : (opts.home ?? '/h') }))
+  on('env.get', async ($, e) => {
+    const gate = w.gate
+    w.gate = null
+    await gate
+    return { value: e.name === 'BB_THREAD_ID' ? (opts.bb ? 'thr_1' : undefined) : (opts.home ?? '/h') }
+  })
   on('process.run', ($, e) => {
     w.processes.push(e.argv as string[])
-    return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    return { value: { exitCode: 0, stdout: JSON.stringify({ parentThreadId: opts.parent ?? null }), stderr: '' } } as never
   })
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: opts.cwd ?? '/w' }))
@@ -144,9 +149,10 @@ test('in bb the context is cleared with the note, before bb stops the process, a
   expect(w.commands).toEqual([])
   await w.clock.advance(5 * MIN)
   expect(w.forks).toBe(1)
-  expect(w.commands).toEqual(['clear'])
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+  expect(w.submitted).toEqual([])
   await w.clock.advance(120 * MIN)
-  expect(w.commands).toEqual(['clear'])
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
   await type($, 'what is left?')
   expect(w.submitted.at(-1)).toContain(NOTE)
   expect(w.submitted.at(-1)).toContain('what is left?')
@@ -155,41 +161,116 @@ test('in bb the context is cleared with the note, before bb stops the process, a
   expect(w.questions.length).toBe(0)
 })
 
-test('in bb "stay" and a background command keep the context', async ($, on) => {
+test('a child thread in bb is parked without a word, so its parent is not woken', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_p' })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear'])
+  expect(w.submitted).toEqual([])
+})
+
+test('in bb a background command keeps the context and its cache warm, for six hours', async ($, on) => {
   const w = world(on, { bb: true })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
   await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
   await turn($, w)
-  await w.clock.advance(240 * MIN)
+  for (let i = 0; i < 12; i++) await w.clock.advance(20 * MIN)
   expect(w.commands).toEqual([])
-  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('context kept: background work b1')
+  expect(w.forks).toBe(4)
+  expect(w.prompts.filter((prompt) => prompt.includes('single word')).length).toBe(3)
+  const trace = () => w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')
+  expect(trace()).toContain('context kept: background work b1')
+  expect(trace()).toContain('cache kept warm')
+  for (let i = 0; i < 24; i++) await w.clock.advance(20 * MIN)
+  expect(w.forks).toBe(6)
+  expect(trace()).toContain('left to go cold')
   await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
   await turn($, w)
-  await w.clock.advance(240 * MIN)
-  expect(w.commands).toEqual(['clear'])
-  await $.command.run({ command: 'warm-handoff', args: 'stay' })
-  await turn($, w)
-  await w.clock.advance(240 * MIN)
-  expect(w.commands).toEqual(['clear'])
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
 })
 
-test('in bb the third compaction gives way to a cleared context', async ($, on) => {
+test('in bb a note asked for while work runs leaves the timer sane', async ($, on) => {
+  const w = world(on, { bb: true })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
+  await turn($, w)
+  await w.clock.advance(20 * MIN)
+  const old = w.expiresAt - 20 * MIN
+  await $.command.run({ command: 'warm-handoff', args: '' })
+  w.expiresAt = old // the engine does not count a forked request
+  await w.clock.advance(35 * MIN)
+  expect(w.commands).toEqual([])
+  expect(w.forks).toBe(1)
+  await w.clock.advance(20 * MIN)
+  expect(w.forks).toBe(2)
+})
+
+test('in bb a prompt sent right after the command is not lost: it stays in the old context, uncleared', async ($, on) => {
+  const w = world(on, { bb: true })
+  await turn($, w)
+  await $.command.run({ command: 'warm-handoff', args: '' })
+  const sent = type($, 'at once')
+  await w.clock.advance(5000)
+  await sent
+  expect(w.commands).toEqual([])
+  expect(w.submitted).toEqual(['at once'])
+})
+
+test('in bb a prompt still on its way when the idle note is done keeps the old context', async ($, on) => {
+  const w = world(on, { bb: true })
+  await turn($, w)
+  await w.clock.advance(50 * MIN)
+  let open = () => {}
+  w.gate = new Promise<void>((resolve) => (open = resolve))
+  const sent = type($, 'just in time')
+  await w.clock.advance(5 * MIN)
+  expect(w.forks).toBe(1)
+  open()
+  await sent
+  expect(w.commands).toEqual([])
+  expect(w.submitted).toEqual(['just in time'])
+})
+
+test('in bb a one-time wakeup holds the context only until it is due', async ($, on) => {
+  const w = world(on, { bb: true })
+  on('tool.call', { tool: 'ScheduleWakeup' }, () => ({ result: {} }) as never)
+  await $.tool.call({ tool: 'ScheduleWakeup', delaySeconds: 600 } as never)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+})
+
+test('in bb "stay" keeps the context and sends nothing more', async ($, on) => {
+  const w = world(on, { bb: true })
+  await $.command.run({ command: 'warm-handoff', args: 'stay' })
+  await turn($, w)
+  for (let i = 0; i < 12; i++) await w.clock.advance(20 * MIN)
+  expect(w.commands).toEqual([])
+  expect(w.forks).toBe(1)
+})
+
+test('in bb the third compaction gives way to a cleared context, and the work goes on by itself', async ($, on) => {
   const w = world(on, { bb: true, tokens: 390_000 })
   for (let i = 0; i < 3; i++) await compact($)
   await turn($, w)
   await settle(w)
   expect(w.commands).toEqual(['clear'])
-  await type($, 'next thing')
-  expect(w.submitted.at(-1)).toContain(NOTE)
+  expect(w.submitted.length).toBe(1)
+  expect(w.submitted[0]).toContain(NOTE)
 })
 
-test('in bb the command opens the clean context at once', async ($, on) => {
+test('in bb the command clears the context and starts nothing', async ($, on) => {
   const w = world(on, { bb: true })
   await turn($, w)
-  await $.command.run({ command: 'warm-handoff', args: '' })
-  await w.clock.settle()
+  const reply = await $.command.run({ command: 'warm-handoff', args: 'later' })
+  await w.clock.advance(1000)
+  expect(JSON.stringify(reply)).toContain(NOTE)
   expect(w.questions.length).toBe(0)
   expect(w.commands).toEqual(['clear'])
+  expect(w.submitted).toEqual([])
+  await type($, 'go')
+  expect(w.submitted.at(-1)).toContain(NOTE)
 })
 
 test('a new turn puts it off', async ($, on) => {

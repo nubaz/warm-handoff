@@ -14,16 +14,28 @@ On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from 
 
 It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
 
-In the bb cockpit a mod's questions and lines are not shown. There the context is cleared as soon as the note is written, before bb stops the idle agent, or in place of the third compaction, and your next message starts from the note in the same thread. A background command, a monitor or a schedule still at work holds this back, and so does `/warm-handoff stay`.
+While a background command, a monitor, a schedule or subagents are at work, the session is kept. After the note, one short forked request an hour reads the cache, so it is still warm when the result arrives. This stops six hours after the last turn.
+
+In the bb cockpit a mod's questions are not shown, so there it works by itself in the same thread:
+
+- After an idle hour or on `/warm-handoff`, the context is cleared once the note is written. Nothing is started; your next message starts from the note. The thread shows a line that says so, if the companion mod `warm-handoff-notice` is linked (see Install). A child thread stays silent after an idle hour, because a finished turn would wake its parent.
+- In place of the third compaction, the work goes on in the clean context without waiting for you.
+- `/warm-handoff stay` holds all of this back.
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
 
 ## Install
 
-You need a Claude Code version with mods (tested on 2.1.345 and 2.1.352).
+You need a Claude Code version with mods (tested on 2.1.345, 2.1.352 and 2.1.358).
 
 ```sh
 git clone https://github.com/nubaz/warm-handoff ~/.claude/skills/warm-handoff
+```
+
+In [bb](https://getbb.app), also link the companion mod that shows the "context cleared" line in the thread:
+
+```sh
+ln -s ~/.claude/skills/warm-handoff/companion/warm-handoff-notice ~/.claude/skills/warm-handoff-notice
 ```
 
 Merge this into `~/.claude/settings.json`, then start a new session:
@@ -57,6 +69,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `minTokens` | `50000` | Smaller sessions get no automatic note |
 | `leadMinutes` | `6` | How long before the cache expires the note is written |
 | `compactions` | `2` | Compactions a session may have before it moves to a clean context |
+| `keepWarmHours` | `6` | How long the cache is kept warm for work still running |
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |
 | `notify` | `true` | A Mac notification when an idle session gets its note |
@@ -70,6 +83,7 @@ The order and the missing length cap come from [ctx-handoff](https://github.com/
 
 ## Limits
 
+- bb behaviour was tested with unit tests and with live sessions that imitate bb's host (idle note, command, message during the note, third compaction, background work). A full idle hour inside bb itself has not been timed yet.
 - A computer asleep at the moment, or an app that closed the idle session to free memory, means no note. A request that fails is tried once more.
 - If the model has no room above the compaction window (as on a 200,000-token model), the third compaction goes ahead and the move follows it.
 - Images can't be carried over. A message with an attachment goes to the old session.

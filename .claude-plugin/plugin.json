@@ -1,6 +1,6 @@
 {
   "name": "warm-handoff",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Leaves a session while its prompt cache is warm: writes a handoff note shortly before an idle session goes cold, or when a session is full again after two compactions, and goes on in a clean context from that note.",
   "license": "MIT",
   "userConfig": {
@@ -33,6 +33,12 @@
       "title": "Compactions before a clean context",
       "description": "How many times Claude Code may compact a session; nearly full after that many, it gets a note and the next message goes to a clean context",
       "default": 2
+    },
+    "keepWarmHours": {
+      "type": "number",
+      "title": "Hours to keep the cache warm for running work",
+      "description": "While a background command, a monitor, a schedule or subagents are at work, the cache is read once an hour for up to this long after the last turn",
+      "default": 6
     },
     "skipFolders": {
       "type": "string",

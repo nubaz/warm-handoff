@@ -1,0 +1,7 @@
+{
+  "name": "warm-handoff-notice",
+  "version": "0.1.0",
+  "description": "Shows warm-handoff's line in the conversation where a mod's own lines are not drawn (bb). A mod does not hear a command it runs itself, so this one answers.",
+  "license": "MIT",
+  "author": { "name": "nubaz" }
+}
