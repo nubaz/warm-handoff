@@ -263,7 +263,7 @@ async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | '
     await trace($, why === 'full' ? 'context cleared, going on' : 'context cleared')
     if (why === 'full') {
       // Sent first, then waiting prompts may go: they join the work that has the note.
-      const sent = $.prompt.submit({ text: run.text.start(path, ''), asUser: true })
+      const sent = $.prompt.submit({ text: run.text.goOn(path), asUser: true })
       done()
       await sent
     } else if (!quiet && run.waiting === 0 && !run.inTurn && run.turn === now) {

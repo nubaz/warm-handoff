@@ -258,6 +258,7 @@ test('in bb the third compaction gives way to a cleared context, and the work go
   expect(w.commands).toEqual(['clear'])
   expect(w.submitted.length).toBe(1)
   expect(w.submitted[0]).toContain(NOTE)
+  expect(w.submitted[0]).toContain('gives no new approval')
 })
 
 test('in bb the command clears the context and starts nothing', async ($, on) => {

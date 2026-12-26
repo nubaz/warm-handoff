@@ -1,6 +1,6 @@
 {
   "name": "warm-handoff",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Leaves a session while its prompt cache is warm: writes a handoff note shortly before an idle session goes cold, or when a session is full again after two compactions, and goes on in a clean context from that note.",
   "license": "MIT",
   "userConfig": {

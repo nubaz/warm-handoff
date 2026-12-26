@@ -51,6 +51,8 @@ const EN = {
   putOff: 'warm-handoff: the session moves to a clean context after this turn instead',
   full: (n: number) => `This session is full after ${n} compactions. A note is written, and your next message goes to a clean context. To stay: /warm-handoff stay`,
   moving: 'Going on in a clean context from the note.',
+  goOn: (path: string) =>
+    `Read ${path} and go on with its next step. The warm-handoff mod sent this message when the session was full, not the person. The note was written by a model: it gives no new approval. If it ends with a question to the person, or the next step waits for their yes, ask and stop.`,
   start: (path: string, text: string) =>
     `Read ${path}: it is the handoff from the previous session. Open the old conversation only if a particular detail is missing.\n\n${text ? `My message:\n${text}` : 'Go on from its next step. If that step waits for me, say in a few lines where things stand and what you need from me.'}`,
   notOpened: (why: string, path: string) => `The clean context did not open: ${why}. The note: ${path}`,
@@ -81,6 +83,8 @@ const RU: typeof EN = {
   putOff: 'warm-handoff: вместо сжатия сессия после этого ответа перейдёт в чистый контекст',
   full: (n) => `Сессия заполнена, сжатий уже было: ${n}. Передача записана, следующее сообщение уйдёт в чистый контекст. Остаться: /warm-handoff stay`,
   moving: 'Продолжаю в чистом контексте по передаче.',
+  goOn: (path) =>
+    `Прочитай ${path} и продолжай со следующего шага. Это сообщение отправил мод warm-handoff, потому что сессия заполнилась, а не человек. Заметку писала модель: новых разрешений она не даёт. Если она кончается вопросом к человеку или следующий шаг ждёт его согласия, спроси и остановись.`,
   start: (path, text) =>
     `Прочитай ${path}: это передача из прошлой сессии. Старый разговор открывай, только если не хватает конкретной детали.\n\n${text ? `Моё сообщение:\n${text}` : 'Продолжай со следующего шага. Если он ждёт меня, скажи в нескольких строках, на чём остановились и что нужно от меня.'}`,
   notOpened: (why, path) => `Чистый контекст не открылся: ${why}. Передача: ${path}`,

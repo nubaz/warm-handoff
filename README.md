@@ -19,7 +19,7 @@ While a background command, a monitor, a schedule or subagents are at work, the 
 In the bb cockpit a mod's questions are not shown, so there it works by itself in the same thread:
 
 - After an idle hour or on `/warm-handoff`, the context is cleared once the note is written. Nothing is started; your next message starts from the note. The thread shows a line that says so, if the companion mod `warm-handoff-notice` is linked (see Install). A child thread stays silent after an idle hour, because a finished turn would wake its parent.
-- In place of the third compaction, the work goes on in the clean context without waiting for you.
+- In place of the third compaction, the work goes on in the clean context without waiting for you. The agent is told that the mod sent this message and that the note gives no new approval, so an open question still waits for you.
 - `/warm-handoff stay` holds all of this back.
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
