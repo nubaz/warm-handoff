@@ -1,0 +1,25 @@
+{
+  "name": "bb-plugin-cold-start",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["bb-plugin"],
+  "engines": { "bb": ">=0.52", "bbPluginSdk": ">=0.6.255" },
+  "bb": {
+    "name": "Cold Start",
+    "description": "Asks before a message restarts a chat whose prompt cache is gone, and shows how many tokens it would read again.",
+    "branding": { "icon": "Snowflake" },
+    "server": "./server.ts",
+    "skills": []
+  },
+  "scripts": { "test": "node --test", "typecheck": "tsc --noEmit" },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0"
+  }
+}

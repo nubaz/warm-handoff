@@ -94,7 +94,18 @@ The order and the missing length cap come from [ctx-handoff](https://github.com/
 - If you expected a note and got none, `~/.claude/state/warm-handoff/trace.jsonl` says when the timer was set and why nothing was written.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.
 
+## Cold chats in bb
+
+bb does not show a mod's questions, so `bb/cold-start` is a small bb plugin that asks instead. A message you write to a Claude chat of 50,000 tokens or more, after its cache is gone, waits above the input box with the number of tokens it would read again. **Send now** sends it anyway. After `/clear` it goes out by itself, within half a minute, into the clean chat. Messages from agents, plugins and schedules, and commands, pass at once.
+
+```sh
+bb plugin install ./bb/cold-start
+bb plugin config cold-start set language ru   # en by default
+```
+
 ## Tests
+
+The plugin: `cd bb/cold-start && npm install && npm test`. The mod:
 
 ```sh
 claude plugin test .
