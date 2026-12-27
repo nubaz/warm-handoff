@@ -1,0 +1,9 @@
+[Unit]
+Description=Write the warm handoff note of bb sessions whose timer died with their process
+
+[Service]
+Type=oneshot
+# bb and node must be on this path; adjust it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/projects/warm-handoff-repo/bb/rescue.py
+TimeoutStartSec=180

@@ -89,6 +89,7 @@ The order and the missing length cap come from [ctx-handoff](https://github.com/
 - A computer asleep at the moment, or an app that closed the idle session to free memory, means no note. A request that fails is tried once more.
 - If the model has no room above the compaction window (as on a 200,000-token model), the third compaction goes ahead and the move follows it.
 - Images can't be carried over. A message with an attachment goes to the old session.
+- bb restarts a whole project when the shared skills in `~/.bb/skills` or the shell environment change, and the timers of silent sessions die with it. `bb/rescue.py`, run every minute by a systemd timer, finds a session of 56 to 58.7 idle minutes without a note, wakes it with one short message and sends `/warm-handoff` (seen on 2026-12-26, tested live on a killed session).
 - On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
 - If you expected a note and got none, `~/.claude/state/warm-handoff/trace.jsonl` says when the timer was set and why nothing was written.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.

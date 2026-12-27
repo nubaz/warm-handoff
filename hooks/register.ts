@@ -533,7 +533,7 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  on('tool.call', { tool: ['Bash', 'Monitor', 'CronCreate', 'CronDelete', 'ScheduleWakeup'] }, async ($, e, next) => {
+  on('tool.call', { tool: ['Bash', 'Monitor', 'TaskStop', 'CronCreate', 'CronDelete', 'ScheduleWakeup'] }, async ($, e, next) => {
     const result = await next(e)
     // What a subagent starts reports to the subagent.
     if (e.agentId) return result
@@ -542,6 +542,11 @@ export const register: Register = (on, options) => {
     else if (e.tool === 'ScheduleWakeup') {
       const { stop, delaySeconds } = e as { stop?: boolean; delaySeconds?: number }
       run.wakeUntil = stop ? 0 : (await $.clock.now()) + (delaySeconds ?? 3600) * 1000 + MIN
+    }
+    // Stopped work never reports back, so nothing else would take it off the list.
+    else if (e.tool === 'TaskStop') {
+      const { task_id: id } = e as { task_id?: string }
+      if (id && !(result as { isError?: boolean }).isError) run.background.delete(id)
     }
     // A slow command can also be moved to the background on its own.
     else {

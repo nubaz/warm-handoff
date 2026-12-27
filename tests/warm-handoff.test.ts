@@ -205,6 +205,17 @@ test('in bb a background command keeps the context and its cache warm, for six h
   expect(w.commands).toEqual(['clear', 'handoff-notice'])
 })
 
+test('in bb background work that was stopped no longer keeps the context', async ($, on) => {
+  const w = world(on, { bb: true })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
+  on('tool.call', { tool: 'TaskStop' }, () => ({ result: { message: 'Successfully stopped task: b1' } }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9999' } as never)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+})
+
 test('in bb a note asked for while work runs leaves the timer sane', async ($, on) => {
   const w = world(on, { bb: true })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
