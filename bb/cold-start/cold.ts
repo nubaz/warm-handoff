@@ -26,8 +26,29 @@ function tokensOf(data: Row["data"]): number {
   return Number(usage.snapshot?.usedTokens ?? usage.usedTokens ?? 0);
 }
 
-/** `rows`: newest event of each type, in any order. Null means: let the message go. */
-export function coldFacts(rows: Row[], now: number, minTokens: number): Facts | null {
+/** The session whose cache the newest request used. */
+export function sessionOf(rows: Row[]): string | null {
+  const id = rows.find((row) => row.type === "thread/tokenUsage/updated")?.data.providerThreadId;
+  return typeof id === "string" && /^[\w-]+$/.test(id) ? id : null;
+}
+
+/** When warm-handoff's own requests last read the cache; bb has no event for them. `log`: its spend log. */
+export function lastCacheRead(log: string): number {
+  let latest = 0;
+  for (const line of log.split("\n")) {
+    try {
+      const row = JSON.parse(line);
+      const { cache_read_input_tokens: read, cache_creation_input_tokens: written = 0 } = row.message.usage;
+      if (read > written) latest = Math.max(latest, Date.parse(row.timestamp) || 0);
+    } catch {
+      // Blank or cut off.
+    }
+  }
+  return latest;
+}
+
+/** `rows`: newest event of each type, in any order. `warmAt`: see lastCacheRead. Null means: let the message go. */
+export function coldFacts(rows: Row[], now: number, minTokens: number, warmAt = 0): Facts | null {
   const newest = (type: string) =>
     rows.filter((row) => row.type === type).sort((a, b) => b.createdAt - a.createdAt)[0];
   const size = newest("thread/contextWindowUsage/updated");
@@ -39,7 +60,7 @@ export function coldFacts(rows: Row[], now: number, minTokens: number): Facts | 
     return null;
   }
   const life = Number(request.data.tokenUsage?.promptCacheTtlMs ?? HOUR);
-  const idleMs = now - request.createdAt;
+  const idleMs = now - Math.max(request.createdAt, warmAt);
   const tokens = tokensOf(size.data);
   return idleMs > life && tokens >= minTokens ? { tokens, idleMs } : null;
 }
