@@ -103,6 +103,8 @@ bb plugin install ./bb/cold-start
 bb plugin config cold-start set language ru   # en by default
 ```
 
+For an agent that passes messages on, `bb cold-start fresh <thread>` clears such a chat when it is idle and has no background work left, and prints a line to add to the message: where the handoff note and the old conversation are. For any other chat it changes nothing.
+
 ## Tests
 
 The plugin: `cd bb/cold-start && npm install && npm test`. The mod:
