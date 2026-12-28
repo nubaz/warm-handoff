@@ -345,6 +345,20 @@ test('a skipped folder gets no note', { options: { skipFolders: '/w/' } }, async
   expect(w.forks).toBe(0)
 })
 
+test('a small session gets a note only in a folder named for it', { options: { anySizeFolders: '/w/chats/' } }, async ($, on) => {
+  const w = world(on, { cwd: '/w/chats', tokens: 27_000, bb: true })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  await w.clock.settle()
+  expect(w.forks).toBe(1)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+})
+test('a small session elsewhere gets no note', { options: { anySizeFolders: '/w/chats/' } }, async ($, on) => {
+  const w = world(on, { cwd: '/w/chats-old', tokens: 27_000 })
+  await turn($, w)
+  await w.clock.advance(100 * MIN)
+  expect(w.forks).toBe(0)
+})
 test('a cold return opens a clean context from the note, with the message', async ($, on) => {
   const w = world(on)
   await turn($, w)

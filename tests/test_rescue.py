@@ -12,7 +12,9 @@ class Rescue(unittest.TestCase):
         self.dir = pathlib.Path(tempfile.mkdtemp())
         rescue.STATE = self.dir
         self.db = sqlite3.connect(":memory:")
-        self.db.execute("create table threads (id, provider_id, status, archived_at, deleted_at)")
+        self.db.execute("create table threads (id, provider_id, status, archived_at, deleted_at, environment_id)")
+        self.db.execute("create table environments (id, path)")
+        rescue.SETTINGS = self.dir / "settings.json"
         self.db.execute("create table events (thread_id, sequence, type, data, created_at)")
         self.n = 0
         self.thread("t1", "s1")
@@ -21,8 +23,9 @@ class Rescue(unittest.TestCase):
         self.n += 1
         self.db.execute("insert into events values (?,?,?,?,?)", (thread, self.n, kind, json.dumps(data), at))
 
-    def thread(self, thread, session, tokens=300_000, ttl=3_600_000, status="idle"):
-        self.db.execute("insert into threads values (?, 'claude-code', ?, null, null)", (thread, status))
+    def thread(self, thread, session, tokens=300_000, ttl=3_600_000, status="idle", folder="/w"):
+        self.db.execute("insert into threads values (?, 'claude-code', ?, null, null, ?)", (thread, status, thread))
+        self.db.execute("insert into environments values (?, ?)", (thread, folder))
         self.event(thread, "turn/started", {}, T - MIN)
         self.event(thread, "thread/tokenUsage/updated", {"tokenUsage": {"promptCacheTtlMs": ttl}})
         self.event(thread, "turn/completed", {"providerThreadId": session})
@@ -39,6 +42,13 @@ class Rescue(unittest.TestCase):
         self.thread("t3", "s3", ttl=300_000)
         self.thread("t4", "s4", status="active")
         self.assertEqual(self.found(), ["t1"])
+
+    def test_a_small_session_counts_in_a_folder_named_for_it(self):
+        self.thread("t2", "s2", tokens=27_000, folder="/w/chats")
+        self.thread("t3", "s3", tokens=27_000, folder="/w/chats-old")
+        self.assertEqual(self.found(), ["t1"])
+        rescue.SETTINGS.write_text(json.dumps({"pluginConfigs": {"warm-handoff@skills-dir": {"options": {"anySizeFolders": "/w/chats/"}}}}))
+        self.assertEqual(self.found(), ["t1", "t2"])
 
     def test_a_turn_that_has_begun_again_is_left_alone(self):
         self.event("t1", "turn/started", {}, T + MIN)

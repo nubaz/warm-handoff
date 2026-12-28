@@ -1,6 +1,6 @@
 {
   "name": "warm-handoff",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Leaves a session while its prompt cache is warm: writes a handoff note shortly before an idle session goes cold, or when a session is full again after two compactions, and goes on in a clean context from that note.",
   "license": "MIT",
   "userConfig": {
@@ -44,6 +44,12 @@
       "type": "string",
       "title": "Folders without notes",
       "description": "Comma-separated absolute folders; sessions inside them get no automatic note",
+      "default": ""
+    },
+    "anySizeFolders": {
+      "type": "string",
+      "title": "Folders with notes at any size",
+      "description": "Comma-separated absolute folders; the smallest context does not apply to sessions inside them",
       "default": ""
     },
     "language": {

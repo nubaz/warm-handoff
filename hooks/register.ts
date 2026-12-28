@@ -63,6 +63,8 @@ interface Run {
   maxLimitPercent: number
   compactions: number
   skipFolders: string[]
+  /** Folders whose sessions get a note at any size. */
+  anySizeFolders: string[]
   notify: boolean
   markTitle: boolean
   text: Text
@@ -127,12 +129,14 @@ async function unwanted($: Engine, run: Run): Promise<string | null> {
   if (run.busy) return 'busy'
   const usage = await $.session.usage()
   const tokens = usage.context.tokens ?? 0
-  if (tokens < run.minTokens) return `context ${tokens}`
+  const cwd = await $.session.cwd()
+  if (tokens < run.minTokens && !inside(cwd, run.anySizeFolders)) return `context ${tokens}`
   const window = usage.rateLimits.find((limit) => limit.kind === 'five_hour')
   if (window && window.percentUsed >= run.maxLimitPercent) return `limit ${window.percentUsed}%`
-  const cwd = await $.session.cwd()
-  return run.skipFolders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`)) ? 'skipped folder' : null
+  return inside(cwd, run.skipFolders) ? 'skipped folder' : null
 }
+
+const inside = (cwd: string, folders: string[]) => folders.some((folder) => cwd === folder || cwd.startsWith(`${folder}/`))
 
 /** One line in the trace. A missed note leaves no other sign, so every silent way out says why. */
 async function trace($: Engine, what: string): Promise<void> {
@@ -430,6 +434,7 @@ async function continueFresh($: Engine, run: Run, path: string, text: string): P
 
 export const register: Register = (on, options) => {
   const number = (key: string, fallback: number) => (typeof options[key] === 'number' ? (options[key] as number) : fallback)
+  const folders = (key: string) => String(options[key] ?? '').split(',').map((f) => f.trim().replace(/\/+$/, '')).filter(Boolean)
   const run: Run = {
     enabled: options.enabled !== false,
     wanted: options.enabled !== false,
@@ -437,7 +442,8 @@ export const register: Register = (on, options) => {
     leadMs: number('leadMinutes', 6) * MIN,
     maxLimitPercent: number('maxLimitPercent', 95),
     compactions: number('compactions', 2),
-    skipFolders: String(options.skipFolders ?? '').split(',').map((f) => f.trim().replace(/\/+$/, '')).filter(Boolean),
+    skipFolders: folders('skipFolders'),
+    anySizeFolders: folders('anySizeFolders'),
     notify: options.notify !== false,
     markTitle: options.markTitle !== false,
     text: textFor(String(options.language ?? 'en')),

@@ -73,6 +73,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `keepWarmHours` | `6` | How long the cache is kept warm for work still running |
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |
+| `anySizeFolders` | empty | Comma-separated folders where `minTokens` does not apply, for example the home folder of a dispatcher's short chats |
 | `notify` | `true` | A Mac notification when an idle session gets its note |
 | `markTitle` | `true` | ♻️ before the title of a bb thread that was handed off |
 | `language` | `en` | `en` or `ru`, for the mod's own lines. The note follows the conversation |

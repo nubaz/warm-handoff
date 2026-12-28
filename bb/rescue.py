@@ -21,6 +21,7 @@ NOTES = HOME / ".claude/handoffs"
 MIN = 60_000
 FROM, UNTIL = 56 * MIN, 58.7 * MIN  # the mod writes at 54 min; the cache is gone at 60
 MIN_TOKENS = 50_000
+SETTINGS = HOME / ".claude/settings.json"
 WAKE = "Служебное сообщение: bb перезапустил эту сессию, сейчас я сохраню её контекст в заметку. Ничего не делай, ответь одним словом: сохраняю."
 
 
@@ -52,13 +53,25 @@ def spoke(session, since_ms):
     return False
 
 
+def any_size_folders():
+    """The mod's option of that name: there a small session counts too."""
+    try:
+        options = json.loads(SETTINGS.read_text())["pluginConfigs"]["warm-handoff@skills-dir"]["options"]
+    except (OSError, ValueError, KeyError):
+        return []
+    return [f.strip().rstrip("/") for f in str(options.get("anySizeFolders", "")).split(",") if f.strip()]
+
+
 def overdue(db, now_ms, notes=NOTES):
     """(thread, session, reason it is overdue) for each session to wake."""
     found = []
+    folders = any_size_folders()
     threads = db.execute(
-        "select id from threads where provider_id='claude-code' and status='idle' and archived_at is null and deleted_at is null"
+        "select t.id, e.path from threads t left join environments e on e.id=t.environment_id"
+        " where t.provider_id='claude-code' and t.status='idle' and t.archived_at is null and t.deleted_at is null"
     ).fetchall()
-    for (thread,) in threads:
+    for thread, cwd in threads:
+        least = 1 if any(f"{cwd}/".startswith(f"{f}/") for f in folders) else MIN_TOKENS
         done = last(db, thread, "turn/completed")
         if not done or not FROM <= now_ms - done[0] <= UNTIL:
             continue
@@ -71,7 +84,7 @@ def overdue(db, now_ms, notes=NOTES):
             continue
         window = last(db, thread, "thread/contextWindowUsage/updated")
         snapshot = json.loads(window[1])["contextWindowUsage"].get("snapshot") or {} if window else {}
-        if snapshot.get("providerSessionId") != session or (snapshot.get("usedTokens") or 0) < MIN_TOKENS:
+        if snapshot.get("providerSessionId") != session or (snapshot.get("usedTokens") or 0) < least:
             continue
         note = notes / f"warm-{session}.md"
         if note.exists() and note.stat().st_mtime * 1000 > done[0]:
