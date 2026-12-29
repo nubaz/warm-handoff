@@ -29,7 +29,7 @@ Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
 
 A thread that runs for weeks passes through many sessions. The note is brought up to date each time instead of being written from nothing: the request for the new note carries the old one, and the answer replaces it. What still binds or is still needed stays, even if this session never mentioned it; what is finished, replaced or already in a file goes to the journal; the last sessions keep a paragraph of history each, older ones a line. What is carried over is held to about 1,000 words, so the note does not grow. Older files stay as backups.
 
-With every note, an entry is added to the project's journal, `~/.claude/handoffs/journal/<project>.md`: what was done and why, decisions, results, faults and how they ended. The journal is only added to, never shortened, and each note's first line names it. The project is the bb project, elsewhere the folder.
+With every note, an entry is added to the project's journal, `~/.claude/handoffs/journal/<project>.md`: what was done and why, decisions, results, faults and how they ended. The journal is only added to, never shortened, and each note's first line names it. The project is the bb project, elsewhere the folder with its whole path.
 
 The old note is found by the session that began from it, or in bb by the thread (`~/.claude/state/warm-handoff/threads/<thread id>`), also when a session in between left no note.
 

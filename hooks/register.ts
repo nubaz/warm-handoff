@@ -382,9 +382,12 @@ async function earlierNote($: Engine, home: string, session: string): Promise<{ 
   return null
 }
 
+const slugOf = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'other'
+
 /** The journal of the bb project, elsewhere of the folder, and how this conversation is called in it. */
 async function journalOf($: Engine, home: string, cwd: string): Promise<{ file: string; from: string }> {
-  let name = cwd.split('/').pop() ?? ''
+  // The whole path: two folders may share their last name.
+  let name = cwd
   let from = cwd
   const thread = (await $.env.get('BB_THREAD_ID')) ? await bbThread($) : null
   if (thread) {
@@ -392,13 +395,14 @@ async function journalOf($: Engine, home: string, cwd: string): Promise<{ file: 
     try {
       const { stdout } = await $.process.run(['bb', 'project', 'list', '--include-personal', '--json'])
       const listed = JSON.parse(stdout) as { id: string; name: string }[] | { projects: { id: string; name: string }[] }
-      name = (Array.isArray(listed) ? listed : listed.projects).find((project) => project.id === thread.projectId)?.name ?? name
+      const projects = Array.isArray(listed) ? listed : listed.projects
+      const own = projects.find((project) => project.id === thread.projectId)
+      if (own) name = projects.some((project) => project !== own && slugOf(project.name) === slugOf(own.name)) ? `${own.name} ${own.id}` : own.name
     } catch {
       // The folder's name will do.
     }
   }
-  const slug = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'other'
-  return { file: `${home}/.claude/handoffs/journal/${slug}.md`, from }
+  return { file: `${home}/.claude/handoffs/journal/${slugOf(name)}.md`, from }
 }
 
 /** Appended by the shell in one write: sessions of one project may finish at the same moment. */

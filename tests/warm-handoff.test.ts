@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { title?: string; reply?: string; tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
+function world(on: On, opts: { title?: string; projects?: { id: string; name: string }[]; reply?: string; tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
@@ -26,7 +26,7 @@ function world(on: On, opts: { title?: string; reply?: string; tokens?: number; 
   })
   on('process.run', ($, e) => {
     w.processes.push(e.argv as string[])
-    return { value: { exitCode: 0, stdout: JSON.stringify({ title: opts.title ?? 'Plan', parentThreadId: opts.parent ?? null, projectId: 'p1', projects: [{ id: 'p1', name: 'HOD bot' }] }), stderr: '' } } as never
+    return { value: { exitCode: 0, stdout: JSON.stringify({ title: opts.title ?? 'Plan', parentThreadId: opts.parent ?? null, projectId: 'p1', projects: opts.projects ?? [{ id: 'p1', name: 'HOD bot' }] }), stderr: '' } } as never
   })
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: opts.cwd ?? '/w' }))
@@ -541,7 +541,14 @@ test('outside bb the journal is named after the folder, and an answer without an
   const w = world(on, { cwd: '/w/My Site', reply: REPLY })
   await turn($, w)
   await w.clock.advance(55 * MIN)
-  expect(appended(w)[0]?.at(-2)).toBe('/h/.claude/handoffs/journal/my-site.md')
+  expect(appended(w)[0]?.at(-2)).toBe('/h/.claude/handoffs/journal/w-my-site.md')
+})
+
+test('two bb projects of one name keep separate journals', async ($, on) => {
+  const w = world(on, { bb: true, reply: REPLY, projects: [{ id: 'p1', name: 'App' }, { id: 'p2', name: 'app' }] })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(appended(w)[0]?.at(-2)).toBe('/h/.claude/handoffs/journal/app-p1.md')
 })
 
 test('an answer without an entry still gives a note', async ($, on) => {
