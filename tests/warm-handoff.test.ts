@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 const MIN = 60_000
 const NOTE = '/h/.claude/handoffs/warm-s1.md'
 
-function world(on: On, opts: { title?: string; tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
+function world(on: On, opts: { title?: string; reply?: string; tokens?: number; ttl?: '5m' | '1h'; used?: number; answer?: string; cwd?: string; miss?: boolean; home?: string; bb?: boolean; parent?: string; agents?: string[]; failures?: number } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = new Map<string, string>()
   const submitted: string[] = []
@@ -26,7 +26,7 @@ function world(on: On, opts: { title?: string; tokens?: number; ttl?: '5m' | '1h
   })
   on('process.run', ($, e) => {
     w.processes.push(e.argv as string[])
-    return { value: { exitCode: 0, stdout: JSON.stringify({ title: opts.title ?? 'Plan', parentThreadId: opts.parent ?? null }), stderr: '' } } as never
+    return { value: { exitCode: 0, stdout: JSON.stringify({ title: opts.title ?? 'Plan', parentThreadId: opts.parent ?? null, projectId: 'p1', projects: [{ id: 'p1', name: 'HOD bot' }] }), stderr: '' } } as never
   })
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: opts.cwd ?? '/w' }))
@@ -50,7 +50,7 @@ function world(on: On, opts: { title?: string; tokens?: number; ttl?: '5m' | '1h
     w.forks += 1
     if (w.forks <= (opts.failures ?? 0)) return { value: { isAnswered: false, reason: 'overloaded' } } as never
     w.expiresAt = clock.now() + 60 * MIN
-    return { value: { isAnswered: true, text: '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: opts.miss ? 0 : 200_000, cache_creation_input_tokens: opts.miss ? 200_000 : 600 } } }
+    return { value: { isAnswered: true, text: opts.reply ?? '# Goal\nShip it', usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: opts.miss ? 0 : 200_000, cache_creation_input_tokens: opts.miss ? 200_000 : 600 } } }
   })
   // `$.ui.ask` is a call of the question tool.
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e) => {
@@ -518,4 +518,36 @@ test('a second note in one session builds on the first', async ($, on) => {
   await w.clock.advance(55 * MIN)
   expect(w.prompts[0]).not.toContain('<earlier-note>')
   expect(w.prompts[1]).toContain('<earlier-note>\n# Goal\nShip it\n')
+})
+
+const REPLY = '# Goal\nShip it\n\n<journal>\n### Shipped 1.2\nTwo faults mended.\n</journal>'
+const appended = (w: { processes: string[][] }) => w.processes.filter((argv) => argv[0] === 'sh')
+
+test('the journal entry goes to the journal of the bb project, not into the note', async ($, on) => {
+  const w = world(on, { bb: true, title: 'Bot', reply: REPLY })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.files.get(NOTE)).toContain('Ship it')
+  expect(w.files.get(NOTE)).not.toContain('Two faults mended')
+  expect(w.files.get(NOTE)).toContain('/h/.claude/handoffs/journal/hod-bot.md')
+  expect(appended(w).length).toBe(1)
+  expect(appended(w)[0]?.at(-2)).toBe('/h/.claude/handoffs/journal/hod-bot.md')
+  expect(appended(w)[0]?.at(-1)).toContain('Bot (thr_1) · session s1')
+  expect(appended(w)[0]?.at(-1)).toContain('Two faults mended.')
+  expect(appended(w)[0]?.at(-1)).not.toContain('journal>')
+})
+
+test('outside bb the journal is named after the folder, and an answer without an entry adds nothing', async ($, on) => {
+  const w = world(on, { cwd: '/w/My Site', reply: REPLY })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(appended(w)[0]?.at(-2)).toBe('/h/.claude/handoffs/journal/my-site.md')
+})
+
+test('an answer without an entry still gives a note', async ($, on) => {
+  const w = world(on)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.files.get(NOTE)).toContain('Ship it')
+  expect(appended(w).length).toBe(0)
 })

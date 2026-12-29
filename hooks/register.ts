@@ -18,6 +18,7 @@
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest. A
  *          session that began from a note, or runs in a bb thread that has one,
  *          brings that note up to date in its own; the older files stay as backups.
+ * Journal: ~/.claude/handoffs/journal/<project>.md, an entry with every note; only added to.
  * Threads: ~/.claude/state/warm-handoff/threads/<bb thread>, the path of its latest note.
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
  *          shape, so a tool that counts tokens from transcripts can read it too.
@@ -25,7 +26,7 @@
  *          why a note was or was not written.
  */
 import type { EngineInterface as Engine, ModelForkResult, Register } from 'claude-code'
-import { KEEP_WARM, notePrompt, textFor } from './text'
+import { KEEP_WARM, notePrompt, splitJournal, textFor } from './text'
 import type { Text } from './text'
 
 const MIN = 60_000
@@ -311,11 +312,11 @@ async function isChild($: Engine): Promise<boolean> {
   return !thread || Boolean(thread.parentThreadId)
 }
 
-async function bbThread($: Engine): Promise<{ id: string; title?: string | null; parentThreadId?: string | null } | null> {
+async function bbThread($: Engine): Promise<{ id: string; title?: string | null; parentThreadId?: string | null; projectId?: string | null } | null> {
   try {
     const id = (await $.env.get('BB_THREAD_ID')) ?? ''
     const { stdout } = await $.process.run(['bb', 'thread', 'show', id, '--json'])
-    const shown = JSON.parse(stdout) as { title?: string | null; parentThreadId?: string | null; thread?: { title?: string | null; parentThreadId?: string | null } }
+    const shown = JSON.parse(stdout) as { title?: string | null; parentThreadId?: string | null; projectId?: string | null; thread?: { title?: string | null; parentThreadId?: string | null; projectId?: string | null } }
     return { ...(shown.thread ?? shown), id }
   } catch {
     return null
@@ -381,6 +382,32 @@ async function earlierNote($: Engine, home: string, session: string): Promise<{ 
   return null
 }
 
+/** The journal of the bb project, elsewhere of the folder, and how this conversation is called in it. */
+async function journalOf($: Engine, home: string, cwd: string): Promise<{ file: string; from: string }> {
+  let name = cwd.split('/').pop() ?? ''
+  let from = cwd
+  const thread = (await $.env.get('BB_THREAD_ID')) ? await bbThread($) : null
+  if (thread) {
+    from = `${thread.title ?? 'thread'} (${thread.id})`
+    try {
+      const { stdout } = await $.process.run(['bb', 'project', 'list', '--include-personal', '--json'])
+      const listed = JSON.parse(stdout) as { id: string; name: string }[] | { projects: { id: string; name: string }[] }
+      name = (Array.isArray(listed) ? listed : listed.projects).find((project) => project.id === thread.projectId)?.name ?? name
+    } catch {
+      // The folder's name will do.
+    }
+  }
+  const slug = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'other'
+  return { file: `${home}/.claude/handoffs/journal/${slug}.md`, from }
+}
+
+/** Appended by the shell in one write: sessions of one project may finish at the same moment. */
+async function addToJournal($: Engine, file: string, entry: string): Promise<void> {
+  const script = 'umask 077; mkdir -p "$(dirname "$1")" && printf "%s\\n" "$2" >> "$1"'
+  const { exitCode, stderr } = await $.process.run(['sh', '-c', script, 'sh', file, entry])
+  if (exitCode !== 0) throw new Error(stderr.slice(0, 200))
+}
+
 /** One forked request, its answer saved as the note. */
 async function write($: Engine, run: Run, focus: string, full: boolean): Promise<Written> {
   const none = (why: string): Written => ({ path: null, says: run.text.failed(why) })
@@ -413,7 +440,13 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     if (run.turn !== turn || (await $.session.id()) !== session) return none('the conversation moved on')
     const path = notePath(home, session)
     const cwd = await $.session.cwd()
-    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session}${earlier && earlier.path !== path ? `. Brings up to date: ${earlier.path}` : ''} -->\n\n${reply.text.trim()}\n`)
+    const { note, entry } = splitJournal(reply.text)
+    if (!note) return none('empty answer')
+    const journal = await journalOf($, home, cwd)
+    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session}${earlier && earlier.path !== path ? `. Brings up to date: ${earlier.path}` : ''}. Whole history of the project, newest last: ${journal.file} -->\n\n${note}\n`)
+    const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
+    if (entry) await addToJournal($, journal.file, `\n## ${when} UTC · ${journal.from} · session ${session}\n\n${entry}\n\nNote: ${path}`).catch((error) => trace($, `journal: ${String(error)}`))
+    else await trace($, 'journal: the answer held no entry')
     const thread = await $.env.get('BB_THREAD_ID')
     if (thread) await $.fs.write(threadFile(home, thread), `${path}\n`).catch(() => null)
     // The fork read the cache, which keeps it alive for another hour.

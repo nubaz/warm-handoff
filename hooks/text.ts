@@ -24,7 +24,16 @@ Answer with one Markdown document and nothing else, in the language the person u
 11. Next step: quote the person's latest request, then the one action that follows from it. If it is done, write that the next word is the person's.
 12. Questions waiting for the person: each with its background, the options, what each leads to, and your recommendation, so it can be answered without this conversation.
 ${earlier ? merge(earlier) : ''}
-Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Where the project keeps its own state or plan files, name them and say only what they do not hold yet. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.`
+Only what the person typed counts as their words. Hook feedback, system notes and your own proposals do not; something you proposed and they accepted is a decision. Point to files, commits and documents instead of retelling them. Where the project keeps its own state or plan files, name them and say only what they do not hold yet. Leave out keys, passwords and personal data. State only what this conversation shows. It is now ${now}.
+
+After the document, on a new line, add the entry for the project's journal between <journal> and </journal>. The journal keeps the whole history of the project; it is only added to and never shortened, so here belongs also what is finished and has no place in the note. Tell what happened in this conversation${earlier ? ' since the old note' : ''}, in order: what was done and why, what the person decided, results with their numbers, versions and commits, faults found and how each ended, what was tried and dropped${earlier ? ', and what you left out of the old note because it is settled' : ''}. Begin with "### " and a title of one line. Its length follows the work: a few lines for a short conversation, 300 to 700 words for one that filled its context. The same language, and no keys, passwords or personal data.`
+}
+
+/** Takes the journal's entry off the answer; the rest is the note. */
+export function splitJournal(answer: string): { note: string; entry: string } {
+  const at = answer.lastIndexOf('\n<journal>')
+  if (at < 0) return { note: answer.trim(), entry: '' }
+  return { note: answer.slice(0, at).trim(), entry: answer.slice(at + 10).replace(/<\/journal>[\s\S]*$/, '').trim() }
 }
 
 /**
@@ -33,13 +42,13 @@ Only what the person typed counts as their words. Hook feedback, system notes an
  * and what no longer matters leaves it.
  */
 function merge(earlier: string): string {
-  return `13. History: one line for each earlier session, with its date and what came of it, and one for this conversation. At most 10 lines; join the oldest.
+  return `13. History: how the work came to where it is. A paragraph of up to 10 lines for this conversation and for each of the two sessions before it, with dates, results and turning points; one line for each session before those. The project's journal holds the rest.
 
 This work has gone through earlier sessions. Their note stands below, between the markers. Your answer replaces it, and the successor sees only yours. So bring it up to date: one document about how things stand now, not a report on this conversation with the old note attached.
 
 - What this conversation changed, finished or disproved takes the place of the old text.
 - What it did not touch stays if it still binds or is still needed: the person's rulings in their own words, limits, promises, open work, things not verified, dead ends that could be tried again, facts that later steps build on. That this conversation did not mention it is no reason to drop it. Where it may have changed since, add the date it comes from.
-- What goes: finished work that nothing later builds on (its line in History is enough), facts that were replaced, answered questions, a request that was carried out and sets no rule, processes and temporary files that are gone, and anything a named file already holds.
+- What goes: finished work that nothing later builds on (the journal keeps it), facts that were replaced, answered questions, a request that was carried out and sets no rule, processes and temporary files that are gone, and anything a named file already holds.
 - A question that already stood in the old note and that the person did not take up in this conversation counts as set aside. All of those together become one line under 12, "Set aside, do not ask again:", with a few words for each. Drop the ones that only ask whether something works.
 - If the old note is about different work that has nothing to do with this conversation, keep of it only the person's rulings, open work and its History lines.
 - Length: what you carry over takes at most about 1,000 words. Get there by dropping what is settled and pointing to files, never by cutting a ruling or a limit. What is new here has no cap.
