@@ -15,7 +15,10 @@
  * While a background command, a monitor, a schedule or subagents are at work, the
  * session is kept, and its cache is kept warm for up to `keepWarmHours`.
  *
- * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest.
+ * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest. A
+ *          session that began from a note, or runs in a bb thread that has one,
+ *          brings that note up to date in its own; the older files stay as backups.
+ * Threads: ~/.claude/state/warm-handoff/threads/<bb thread>, the path of its latest note.
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
  *          shape, so a tool that counts tokens from transcripts can read it too.
  * Trace:   ~/.claude/state/warm-handoff/trace.jsonl: when the timer was set, and
@@ -97,6 +100,11 @@ type Written = { path: string; says: string } | { path: null; says: string }
 const markKey = (session: string) => `s:${session}`
 const nextKey = (session: string) => `n:${session}`
 const countKey = (session: string) => `c:${session}`
+const baseKey = (session: string) => `b:${session}`
+/** A first message that hands a note over, as the mod's own lines word it. */
+const HANDED = /^\s*(?:Read|Прочитай)(?: all of)? (\/\S+\/handoffs\/warm-[\w-]+\.md)/
+const notePath = (home: string, session: string) => `${home}/.claude/handoffs/warm-${session}.md`
+const threadFile = (home: string, thread: string) => `${home}/.claude/state/warm-handoff/threads/${thread}`
 
 /** Takes finished background work off the list. A monitor also reports along the way, without a status. */
 function finished(run: Run, text: string): void {
@@ -356,6 +364,23 @@ async function leaveWhenFull($: Engine, run: Run): Promise<void> {
   $.ui.log(run.text.full(count))
 }
 
+/** The note this session's own one brings up to date: its earlier one, the one it began from, or the bb thread's latest. */
+async function earlierNote($: Engine, home: string, session: string): Promise<{ path: string; text: string } | null> {
+  const thread = await $.env.get('BB_THREAD_ID')
+  const last = thread ? threadFile(home, thread) : ''
+  const paths = [
+    notePath(home, session),
+    (await $.store.get(baseKey(session))) as string | undefined,
+    last && (await $.fs.exists(last)) ? ((await $.fs.read(last)) as string).trim() : '',
+  ]
+  for (const path of paths) {
+    if (!path || !(await $.fs.exists(path))) continue
+    const text = ((await $.fs.read(path)) as string).replace(/^<!--[\s\S]*?-->\s*/, '').trim()
+    if (text) return { path, text }
+  }
+  return null
+}
+
 /** One forked request, its answer saved as the note. */
 async function write($: Engine, run: Run, focus: string, full: boolean): Promise<Written> {
   const none = (why: string): Written => ({ path: null, says: run.text.failed(why) })
@@ -367,11 +392,13 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     const before = await $.session.usage()
     const model = (await $.session.model()) ?? 'unknown'
     const started = await $.clock.now()
-    const prompt = notePrompt(new Date(started).toString().slice(0, 33), focus)
+    const home = (await $.env.get('HOME')) ?? ''
+    // Without the earlier note there is still a note to write.
+    const earlier = await earlierNote($, home, session).catch(() => null)
+    const prompt = notePrompt(new Date(started).toString().slice(0, 33), focus, earlier?.text)
     const reply: ModelForkResult | null | void = await Promise.race([$.model.fork({ prompt }), $.clock.sleep(FORK_TIMEOUT_MS)])
     if (!reply) return none('timeout')
     if (!reply.isAnswered) return none(reply.reason)
-    const home = (await $.env.get('HOME')) ?? ''
     const at = await $.clock.now()
     await logSpend($, home, session, model, at, reply.usage)
     const { cache_read_input_tokens: read, cache_creation_input_tokens: wrote, output_tokens: out } = reply.usage
@@ -384,9 +411,11 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     else run.warmUntil = at + CACHE_MS
     if (!reply.text.trim()) return none('empty answer')
     if (run.turn !== turn || (await $.session.id()) !== session) return none('the conversation moved on')
-    const path = `${home}/.claude/handoffs/warm-${session}.md`
+    const path = notePath(home, session)
     const cwd = await $.session.cwd()
-    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session} -->\n\n${reply.text.trim()}\n`)
+    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session}${earlier && earlier.path !== path ? `. Brings up to date: ${earlier.path}` : ''} -->\n\n${reply.text.trim()}\n`)
+    const thread = await $.env.get('BB_THREAD_ID')
+    if (thread) await $.fs.write(threadFile(home, thread), `${path}\n`).catch(() => null)
     // The fork read the cache, which keeps it alive for another hour.
     const expiresAt = (await coldAt($, run)) || before.promptCache?.expiresAt || at
     const mark: Mark = { path, writtenAt: at, expiresAt, tokens: before.context.tokens ?? 0, full }
@@ -426,6 +455,7 @@ async function continueFresh($: Engine, run: Run, path: string, text: string): P
     if (text && box && box.text.trim() === text.trim()) await $.prompt.fill({ text: '' }).catch(() => null)
     fresh(run)
     run.stay = false
+    await $.store.set(baseKey(await $.session.id()), path)
     await $.prompt.submit({ text: run.text.start(path, text), asUser: true })
   } catch (error) {
     $.ui.log(run.text.notOpened(String(error).slice(0, 120), path))
@@ -565,6 +595,8 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     if (e.origin.kind === 'task-notification') finished(run, e.text)
+    const handed = run.turn === 0 ? HANDED.exec(e.text)?.[1] : undefined
+    if (handed) await $.store.set(baseKey(await $.session.id()), handed)
     // Counted from the first moment, so that a clear is not decided while this message is on its way.
     run.waiting += 1
     let prompt: typeof e | null = null

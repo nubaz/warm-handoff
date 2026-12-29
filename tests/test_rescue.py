@@ -85,6 +85,19 @@ class Rescue(unittest.TestCase):
             rescue.tell, rescue.time.sleep = old
         self.assertEqual(sent, [rescue.WAKE, "/warm-handoff"])
 
+    def test_a_wake_up_without_an_answer_is_taken_back(self):
+        calls = []
+        rows = [{"id": "q1", "content": [{"type": "text", "text": rescue.WAKE}]}, {"id": "q2", "content": [{"type": "text", "text": "mine"}]}]
+        def run(argv, **_):
+            calls.append(argv[1:])
+            return type("R", (), {"stdout": json.dumps(rows)})
+        old, rescue.subprocess.run = rescue.subprocess.run, run
+        try:
+            rescue.rescue(self.db, "t1", wait_s=0)
+        finally:
+            rescue.subprocess.run = old
+        self.assertEqual([c for c in calls if "delete" in c], [["thread", "queue", "delete", "t1", "q1"]])
+
 
 if __name__ == "__main__":
     unittest.main()

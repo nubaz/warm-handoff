@@ -99,6 +99,15 @@ def tell(thread, text):
     subprocess.run(["bb", "thread", "tell", thread, text], check=True, timeout=50)
 
 
+def take_back(thread):
+    """A wake-up that bb still holds is of no use once the cache is gone; it would stand above the person's input box."""
+    out = subprocess.run(["bb", "thread", "queue", "list", thread, "--json"], check=True, timeout=50, capture_output=True, text=True).stdout
+    rows = json.loads(out)
+    for row in rows if isinstance(rows, list) else rows.get("messages", []):
+        if [part.get("text") for part in row.get("content") or row.get("input") or []] == [WAKE]:
+            subprocess.run(["bb", "thread", "queue", "delete", thread, row["id"]], check=True, timeout=50)
+
+
 def rescue(db, thread, wait_s=70):
     """Wake the session, and once it has answered, let the mod write the note."""
     before = last(db, thread, "turn/completed")[0]
@@ -109,6 +118,7 @@ def rescue(db, thread, wait_s=70):
         if last(db, thread, "turn/completed")[0] > before:
             return tell(thread, "/warm-handoff")
     print(f"{thread}: no answer in {wait_s} s, no note", flush=True)
+    take_back(thread)
 
 
 def wake(thread):

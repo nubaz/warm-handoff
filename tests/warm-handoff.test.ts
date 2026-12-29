@@ -478,3 +478,44 @@ test('the cold question gives the share of the limit when it was measured', { op
   expect(w.questions[0]).toContain('около 0.6% лимита 5h')
   expect(w.submitted).toEqual(['ещё здесь'])
 })
+
+test('the next note in a bb thread brings the last one up to date', async ($, on) => {
+  const w = world(on, { bb: true })
+  w.files.set('/h/.claude/state/warm-handoff/threads/thr_1', '/h/.claude/handoffs/warm-s0.md\n')
+  w.files.set('/h/.claude/handoffs/warm-s0.md', '<!-- session s0 -->\n\n# Handoff: old\nNever sell on Friday')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.prompts[0]).toContain('<earlier-note>\n# Handoff: old\nNever sell on Friday\n</earlier-note>')
+  expect(w.files.get(NOTE)).toContain('Brings up to date: /h/.claude/handoffs/warm-s0.md')
+  expect(w.files.get('/h/.claude/handoffs/warm-s0.md')).toContain('Never sell on Friday')
+  expect(w.files.get('/h/.claude/state/warm-handoff/threads/thr_1')).toBe(`${NOTE}\n`)
+})
+
+test('a session handed a note by its first message brings that one up to date', async ($, on) => {
+  const w = world(on)
+  w.files.set('/x/handoffs/warm-s0.md', 'the old one')
+  await type($, 'Прочитай /x/handoffs/warm-s0.md и продолжай работу')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.prompts[0]).toContain('<earlier-note>\nthe old one\n')
+})
+
+test('a note only mentioned later is not taken for the earlier one', async ($, on) => {
+  const w = world(on)
+  w.files.set('/x/handoffs/warm-s0.md', 'the old one')
+  await turn($, w)
+  await type($, 'Прочитай /x/handoffs/warm-s0.md, что там не так?')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.prompts[0]).not.toContain('<earlier-note>')
+})
+
+test('a second note in one session builds on the first', async ($, on) => {
+  const w = world(on)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.prompts[0]).not.toContain('<earlier-note>')
+  expect(w.prompts[1]).toContain('<earlier-note>\n# Goal\nShip it\n')
+})

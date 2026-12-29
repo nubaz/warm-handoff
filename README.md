@@ -25,6 +25,14 @@ In the bb cockpit a mod's questions are not shown, so there it works by itself i
 
 Notes are in `~/.claude/handoffs/warm-<session id>.md`, one per session.
 
+### One living note across sessions
+
+A thread that runs for weeks passes through many sessions. The note is brought up to date each time instead of being written from nothing: the request for the new note carries the old one, and the answer replaces it. What still binds or is still needed stays, even if this session never mentioned it; what is finished, replaced or already in a file goes; each past session keeps one line of history. What is carried over is held to about 1,000 words, so the note does not grow. Older files stay as backups.
+
+The old note is found by the session that began from it, or in bb by the thread (`~/.claude/state/warm-handoff/threads/<thread id>`), also when a session in between left no note.
+
+We tried it on two real Opus 5.6 sessions. The notes went from 17.4 to 15.8 KB and from 17.9 to 16.8 KB. In the second, the note written the old way had lost a list of checks for an install, a rollback tag and two commits not yet carried over; the new one kept them.
+
 ## Install
 
 You need a Claude Code version with mods (tested on 2.1.345, 2.1.352 and 2.1.358).
@@ -82,7 +90,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 
 The goal, your limits in your own words, where the work stopped, what was checked and what was not, what was tried and dropped, facts already found, how to run things, what is still running, decisions with reasons, the next step, and open questions with enough background to answer them.
 
-The order and the missing length cap come from [ctx-handoff](https://github.com/cablate/ctx-handoff-mod), whose author compared notes against what the next session turned out to need: a capped note held 52% of it and an uncapped one 92%, on seven real handoffs.
+The order and the missing length cap for what is new come from [ctx-handoff](https://github.com/cablate/ctx-handoff-mod), whose author compared notes against what the next session turned out to need: a capped note held 52% of it and an uncapped one 92%, on seven real handoffs.
 
 ## Limits
 
