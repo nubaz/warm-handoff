@@ -12,9 +12,11 @@ On a real Opus 5.5 session of 115,000 tokens, the note read 115,436 tokens from 
 - A session may be compacted twice. When the third compaction is due, it is put off, the answer under way finishes, and the note is written. Your next message then goes to a clean context, along with the note. `/warm-handoff stay` keeps the session and lets it compact.
 - `/warm-handoff` writes a note now and offers the clean context. Text after it says what the next session is for: `/warm-handoff finish the README, leave the tests`.
 
-It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, in the folders you exclude, or while subagents are running. If a note ever misses the cache, automatic notes stop for that session.
+It writes nothing by itself for a context under 50,000 tokens, for a five-minute cache, once the 5-hour limit is 95% used, or in the folders you exclude. If a note ever misses the cache, automatic notes stop for that session.
 
-While a background command, a monitor, a schedule or subagents are at work, the session is kept. After the note, one short forked request an hour reads the cache, so it is still warm when the result arrives. This stops six hours after the last turn.
+Background commands, monitors and subagents outlive a clear, and their results come to the clean context. So in bb the session moves even while they run: the new context is told what is still running, and a result that arrives after an idle hour comes together with the note.
+
+A schedule keeps the session. Outside bb, where only you can open the clean context, running work does too: after the note, one short forked request an hour reads the cache, so it is still warm when the result arrives. This stops six hours after the last turn.
 
 In the bb cockpit a mod's questions are not shown, so there it works by itself in the same thread:
 
@@ -80,7 +82,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `minTokens` | `50000` | Smaller sessions get no automatic note |
 | `leadMinutes` | `6` | How long before the cache expires the note is written |
 | `compactions` | `2` | Compactions a session may have before it moves to a clean context |
-| `maxTokens` | `400000` | A due compaction is put off only below this size. A session that cannot move yet, because its turn is long or work is running, is compacted instead of growing on |
+| `maxTokens` | `440000` | A due compaction is put off only below this size. A single turn that grows past it is compacted instead |
 | `keepWarmHours` | `6` | How long the cache is kept warm for work still running |
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |

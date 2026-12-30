@@ -184,8 +184,34 @@ test('in bb a marked title is left alone', async ($, on) => {
   expect(w.processes.filter((argv) => argv[2] === 'update')).toEqual([])
 })
 
-test('in bb a background command keeps the context and its cache warm, for six hours', async ($, on) => {
+test('in bb an idle thread moves although a command runs, and its result comes with the note', async ($, on) => {
   const w = world(on, { bb: true })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9999', description: 'Wait for the gate', run_in_background: true } as never)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+  await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
+  const sent = w.submitted.at(-1)!
+  expect(sent).toContain(NOTE)
+  expect(sent).toContain('<task-id>b1</task-id>')
+  expect(sent).toContain('not the person')
+  expect(sent).not.toContain('My message')
+})
+
+test('in bb a full session moves although work runs, and says what is still running', async ($, on) => {
+  const w = world(on, { bb: true, tokens: 390_000, agents: ['running'] })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9999', description: 'Wait for the gate', run_in_background: true } as never)
+  for (let i = 0; i < 3; i++) await compact($)
+  await turn($, w)
+  await settle(w)
+  expect(w.commands).toEqual(['clear'])
+  expect(w.submitted[0]).toContain('b1 (Wait for the gate)')
+})
+
+test('outside bb a background command keeps the cache warm, for six hours', async ($, on) => {
+  const w = world(on)
   on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
   await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
   await turn($, w)
@@ -202,24 +228,26 @@ test('in bb a background command keeps the context and its cache warm, for six h
   await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
   await turn($, w)
   await w.clock.advance(55 * MIN)
-  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+  expect(w.commands).toEqual([])
+  expect(w.logs.at(-1)).toContain(NOTE)
 })
 
-test('in bb background work that was stopped no longer keeps the context', async ($, on) => {
-  const w = world(on, { bb: true })
+test('background work that was stopped no longer keeps the cache', async ($, on) => {
+  const w = world(on)
   on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
   on('tool.call', { tool: 'TaskStop' }, () => ({ result: { message: 'Successfully stopped task: b1' } }) as never)
   await $.tool.call({ tool: 'Bash', command: 'sleep 9999' } as never)
   await $.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never)
   await turn($, w)
-  await w.clock.advance(55 * MIN)
-  expect(w.commands).toEqual(['clear', 'handoff-notice'])
+  await w.clock.advance(300 * MIN)
+  expect(w.forks).toBe(1)
+  expect(w.logs.at(-1)).toContain(NOTE)
 })
 
-test('in bb a note asked for while work runs leaves the timer sane', async ($, on) => {
+test('in bb a note asked for while a schedule is due leaves the timer sane', async ($, on) => {
   const w = world(on, { bb: true })
-  on('tool.call', { tool: 'Bash' }, () => ({ result: { backgroundTaskId: 'b1' } }) as never)
-  await $.tool.call({ tool: 'Bash', command: 'sleep 9999', run_in_background: true } as never)
+  on('tool.call', { tool: 'CronCreate' }, () => ({ result: {} }) as never)
+  await $.tool.call({ tool: 'CronCreate' } as never)
   await turn($, w)
   await w.clock.advance(20 * MIN)
   const old = w.expiresAt - 20 * MIN
@@ -439,20 +467,23 @@ test('without room above the window the third compaction goes ahead, and the ses
   expect(w.forks).toBe(1)
 })
 
-test('a session held back by its work is compacted at the largest size instead of growing on', async ($, on) => {
-  const w = world(on, { tokens: 370_000, agents: ['running'] })
+test('a session held back by a schedule is compacted at the largest size instead of growing on', async ($, on) => {
+  const w = world(on, { tokens: 370_000 })
+  on('tool.call', { tool: 'CronCreate' }, () => ({ result: {} }) as never)
+  on('tool.call', { tool: 'CronDelete' }, () => ({ result: {} }) as never)
+  await $.tool.call({ tool: 'CronCreate' } as never)
   for (let i = 0; i < 2; i++) await compact($)
   expect((await compact($)).skip).toContain('clean context')
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(0)
-  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('full, but kept: subagents at work')
-  w.tokens = 400_000
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('full, but kept: a schedule')
+  w.tokens = 440_000
   expect((await compact($)).messages?.length).toBe(1)
-  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('compacted after all: context 400000')
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('compacted after all: context 440000')
   // The work is done: now the session moves.
   w.tokens = 60_000
-  w.agents = []
+  await $.tool.call({ tool: 'CronDelete' } as never)
   await turn($, w)
   await settle(w)
   expect(w.forks).toBe(1)
@@ -463,13 +494,9 @@ test('/compact typed by the person always runs', async ($, on) => {
   for (let i = 0; i < 4; i++) expect((await compact($, 'manual')).messages?.length).toBe(1)
 })
 
-test('running subagents hold the move back, and "stay" calls it off', async ($, on) => {
-  const w = world(on, { tokens: 390_000, agents: ['running'] })
+test('"stay" calls the move off', async ($, on) => {
+  const w = world(on, { tokens: 390_000 })
   for (let i = 0; i < 3; i++) await compact($)
-  await turn($, w)
-  await settle(w)
-  expect(w.forks).toBe(0)
-  w.agents = []
   expect((await $.command.run({ command: 'warm-handoff', args: 'stay' })).text).toContain('stays')
   expect((await compact($)).messages?.length).toBe(1)
   await turn($, w)

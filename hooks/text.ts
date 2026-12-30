@@ -84,15 +84,17 @@ const EN = {
   putOff: 'warm-handoff: the session moves to a clean context after this turn instead',
   full: (n: number) => `This session is full after ${n} compactions. A note is written, and your next message goes to a clean context. To stay: /warm-handoff stay`,
   moving: 'Going on in a clean context from the note.',
-  goOn: (path: string) =>
-    `Read all of ${path}, in parts if a tool cuts it short, and go on with its next step. The warm-handoff mod sent this message when the session was full, not the person. The note was written by a model: it gives no new approval. If it ends with a question to the person, or the next step waits for their yes, ask and stop.`,
+  goOn: (path: string, running: string[] = []) =>
+    `Read all of ${path}, in parts if a tool cuts it short, and go on with its next step. The warm-handoff mod sent this message when the session was full, not the person. The note was written by a model: it gives no new approval. If it ends with a question to the person, or the next step waits for their yes, ask and stop.${running.length ? ` Still running from before: ${running.join('; ')}. The results come here by themselves; do not start this work again.` : ''}`,
+  woke: (path: string, text: string) =>
+    `Read all of ${path}, in parts if a tool cuts it short: it is the handoff from the previous session. The warm-handoff mod wrote this line, not the person: the context was cleared while background work ran, and now that work reports. The note gives no new approval. Go on with what waited for this result.\n\n${text}`,
   start: (path: string, text: string) =>
     `Read ${path}: it is the handoff from the previous session. Read all of it, in parts if a tool cuts it short. Open the old conversation only if a particular detail is missing.\n\n${text ? `My message:\n${text}` : 'Go on from its next step. If that step waits for me, say in a few lines where things stand and what you need from me.'}`,
   notOpened: (why: string, path: string) => `The clean context did not open: ${why}. The note: ${path}`,
   parked: (path: string, idle: boolean) =>
     `${idle ? 'This thread was idle for almost an hour and its cache was about to go cold. ' : ''}The handoff is written: ${path}\n\nThe context of this thread is now clean, and nothing was started. To go on:\n- here: just write a message, the agent reads the handoff first;\n- in another thread: send "Read ${path} and go on."`,
   kept: (path: string) =>
-    `The handoff is written: ${path}\n\nThe context stays as it is, because background work is still running here and its result would be lost. Call /warm-handoff again when it is done.\nFor another thread: "Read ${path} and go on."`,
+    `The handoff is written: ${path}\n\nThe context stays as it is, because a schedule set here is still due and would be lost. Call /warm-handoff again after it.\nFor another thread: "Read ${path} and go on."`,
   missed: 'The note missed the cache; automatic notes are off until this session restarts.',
 }
 
@@ -116,15 +118,17 @@ const RU: typeof EN = {
   putOff: 'warm-handoff: вместо сжатия сессия после этого ответа перейдёт в чистый контекст',
   full: (n) => `Сессия заполнена, сжатий уже было: ${n}. Передача записана, следующее сообщение уйдёт в чистый контекст. Остаться: /warm-handoff stay`,
   moving: 'Продолжаю в чистом контексте по передаче.',
-  goOn: (path) =>
-    `Прочитай ${path} целиком, по частям, если инструмент его обрежет, и продолжай со следующего шага. Это сообщение отправил мод warm-handoff, потому что сессия заполнилась, а не человек. Заметку писала модель: новых разрешений она не даёт. Если она кончается вопросом к человеку или следующий шаг ждёт его согласия, спроси и остановись.`,
+  goOn: (path, running = []) =>
+    `Прочитай ${path} целиком, по частям, если инструмент его обрежет, и продолжай со следующего шага. Это сообщение отправил мод warm-handoff, потому что сессия заполнилась, а не человек. Заметку писала модель: новых разрешений она не даёт. Если она кончается вопросом к человеку или следующий шаг ждёт его согласия, спроси и остановись.${running.length ? ` С прошлой сессии ещё работают: ${running.join('; ')}. Результаты придут сюда сами, заново эту работу не запускай.` : ''}`,
+  woke: (path, text) =>
+    `Прочитай ${path} целиком, по частям, если инструмент его обрежет: это передача из прошлой сессии. Эту строку написал мод warm-handoff, а не человек: контекст очистился, пока шла фоновая работа, и теперь она сообщает о себе. Новых разрешений заметка не даёт. Продолжай то, что ждало этого результата.\n\n${text}`,
   start: (path, text) =>
     `Прочитай ${path}: это передача из прошлой сессии. Прочитай её целиком, по частям, если инструмент её обрежет. Старый разговор открывай, только если не хватает конкретной детали.\n\n${text ? `Моё сообщение:\n${text}` : 'Продолжай со следующего шага. Если он ждёт меня, скажи в нескольких строках, на чём остановились и что нужно от меня.'}`,
   notOpened: (why, path) => `Чистый контекст не открылся: ${why}. Передача: ${path}`,
   parked: (path, idle) =>
     `${idle ? 'Тред простоял почти час, кэш вот-вот остыл бы. ' : ''}Передача записана: ${path}\n\nКонтекст этого треда теперь чистый, ничего не запущено. Как продолжить:\n- здесь: просто напиши сообщение, агент сначала прочитает передачу;\n- в другом треде: отправь туда «Прочитай ${path} и продолжай работу».`,
   kept: (path) =>
-    `Передача записана: ${path}\n\nКонтекст оставлен как есть: здесь ещё идёт фоновая работа, её результат потерялся бы. Когда она закончится, вызови /warm-handoff ещё раз.\nДля другого треда: «Прочитай ${path} и продолжай работу».`,
+    `Передача записана: ${path}\n\nКонтекст оставлен как есть: здесь ещё ждёт запуск по расписанию, он бы потерялся. После него вызови /warm-handoff ещё раз.\nДля другого треда: «Прочитай ${path} и продолжай работу».`,
   missed: 'Передача не попала в кэш; автоматические передачи выключены, пока сессия не перезапустится.',
 }
 

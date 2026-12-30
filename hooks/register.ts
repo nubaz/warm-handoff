@@ -12,8 +12,9 @@
  *     That compaction is put off, the turn under way finishes, and the next
  *     message goes to a clean context;
  *   - on /warm-handoff.
- * While a background command, a monitor, a schedule or subagents are at work, the
- * session is kept, and its cache is kept warm for up to `keepWarmHours`.
+ * Background work outlives a clear and reports to the clean context, so in bb the
+ * session moves while it runs. Outside bb, and while a schedule is due, the session
+ * is kept, and its cache is kept warm for up to `keepWarmHours`.
  *
  * Note:    ~/.claude/handoffs/warm-<session id>.md, one per session, the latest. A
  *          session that began from a note, or runs in a bb thread that has one,
@@ -79,8 +80,8 @@ interface Run {
   stay: boolean
   /** A compaction was put off: this session ends with the turn under way. */
   due: boolean
-  /** Background commands and monitors not yet finished; clearing the context would leave their results without a reader. */
-  background: Set<string>
+  /** Background commands and monitors not yet finished, with their descriptions. They outlive a clear, and their results come to the new context. */
+  background: Map<string, string>
   /** Schedules that wake the session by themselves, and until when a one-time wakeup is due. */
   crons: number
   wakeUntil: number
@@ -166,13 +167,25 @@ async function coldAt($: Engine, run: Run): Promise<number> {
   return Math.max((await $.session.usage()).promptCache?.expiresAt ?? 0, run.warmUntil)
 }
 
-/** Work that ends in this session and would lose its reader in a clean context. Null when there is none. */
+/** A schedule wakes the session it was set in, so it holds the context. Background work does not: a clear leaves it running. */
+async function scheduled($: Engine, run: Run): Promise<string | null> {
+  return run.crons > 0 || (await $.clock.now()) < run.wakeUntil ? 'a schedule' : null
+}
+
+/** Work that will wake this session by itself. Null when there is none. */
 async function working($: Engine, run: Run): Promise<string | null> {
-  if (run.background.size > 0) return `background work ${[...run.background].join(', ')}`
-  if (run.crons > 0 || (await $.clock.now()) < run.wakeUntil) return 'a schedule'
+  if (run.background.size > 0) return `background work ${[...run.background.keys()].join(', ')}`
+  const plan = await scheduled($, run)
+  if (plan) return plan
   const agents = await $.agent.list().catch(() => [])
   return agents.some((agent) => agent.status === 'running' || agent.status === 'pending') ? 'subagents at work' : null
 }
+
+/** In bb the thread moves by itself, also while work runs. Elsewhere only a person can move it, so there the cache is kept for the result. */
+const holding = async ($: Engine, run: Run) => ((await inBb($)) ? scheduled($, run) : working($, run))
+
+/** Told to the clean context, so that it knows whose result will come. */
+const running = (run: Run) => [...run.background].map(([id, what]) => (what ? `${id} (${what})` : id))
 
 /** Sets the timer for the idle note, from the engine's own expiry time. */
 async function arm($: Engine, run: Run): Promise<void> {
@@ -201,7 +214,7 @@ async function due($: Engine, run: Run): Promise<void> {
   const turn = run.turn
   const old = await readMark($)
   if (old) {
-    if (!run.stay && (await working($, run))) return keepWarm($, run, turn)
+    if (!run.stay && (await holding($, run))) return keepWarm($, run, turn)
     await trace($, 'a note is already there')
     if ((await inBb($)) && !run.stay) await park($, run, old.path, 'idle', turn)
     return
@@ -219,7 +232,7 @@ async function due($: Engine, run: Run): Promise<void> {
     return
   }
   await trace($, 'note written')
-  const work = run.stay ? null : await working($, run)
+  const work = run.stay ? null : await holding($, run)
   if (work) {
     // The note stays as a safety net; its request has just kept the cache for another hour.
     await trace($, `context kept: ${work}`)
@@ -270,7 +283,7 @@ async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | '
   try {
     // A finished turn in a child thread wakes its parent, so only a thread of its own says that it was parked.
     const quiet = why !== 'idle' || (await isChild($))
-    const held = run.stay ? 'asked to stay' : await working($, run)
+    const held = run.stay ? 'asked to stay' : await scheduled($, run)
     if (held) return await trace($, `context kept: ${held}`)
     if (run.inTurn || run.waiting > 0 || run.turn !== turn) return await trace($, 'context kept: a new turn began')
     await $.command.run({ command: 'clear' })
@@ -280,7 +293,7 @@ async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | '
     await trace($, why === 'full' ? 'context cleared, going on' : 'context cleared')
     if (why === 'full') {
       // Sent first, then waiting prompts may go: they join the work that has the note.
-      const sent = $.prompt.submit({ text: run.text.goOn(path), asUser: true })
+      const sent = $.prompt.submit({ text: run.text.goOn(path, running(run)), asUser: true })
       done()
       await sent
     } else if (!quiet && run.waiting === 0 && !run.inTurn && run.turn === now) {
@@ -301,7 +314,6 @@ function fresh(run: Run): void {
   run.due = false
   run.warmUntil = 0
   run.endedAt = 0
-  run.background.clear()
   run.crons = 0
   run.wakeUntil = 0
   run.enabled = run.wanted
@@ -348,8 +360,8 @@ async function announce($: Engine, run: Run, path: string): Promise<void> {
 async function leaving($: Engine, run: Run): Promise<boolean> {
   if (run.stay || (await readCount($)) < run.compactions || (await unwanted($, run))) return false
   const { tokens, window } = (await $.session.usage()).context
-  // The turn under way has to fit above the compaction window. Where the model has no room for it, or where a long turn
-  // or background work holds the session back while it grows, compact after all: every step reads the whole context.
+  // The turn under way has to fit above the compaction window. Where the model has no room for it, or where one long turn
+  // or a schedule holds the session back while it grows, compact after all: every step reads the whole context.
   if ((tokens ?? 0) < Math.min(run.maxTokens, ROOM * window)) return true
   await trace($, `compacted after all: context ${tokens}`)
   return false
@@ -361,8 +373,7 @@ async function leaveWhenFull($: Engine, run: Run): Promise<void> {
   const count = await readCount($)
   // Past the allowed count, a compaction went ahead for want of room.
   if (run.stay || (!run.due && count <= run.compactions)) return
-  // A clean context would cut off work still running; the turn that takes its results asks again.
-  const held = (await unwanted($, run)) ?? (await working($, run))
+  const held = (await unwanted($, run)) ?? (await scheduled($, run))
   if (held) return trace($, `full, but kept: ${held}`)
   const turn = run.turn
   const note = await write($, run, '', true)
@@ -516,7 +527,7 @@ export const register: Register = (on, options) => {
     leadMs: number('leadMinutes', 6) * MIN,
     maxLimitPercent: number('maxLimitPercent', 95),
     compactions: number('compactions', 2),
-    maxTokens: number('maxTokens', 400_000),
+    maxTokens: number('maxTokens', 440_000),
     skipFolders: folders('skipFolders'),
     anySizeFolders: folders('anySizeFolders'),
     notify: options.notify !== false,
@@ -526,7 +537,7 @@ export const register: Register = (on, options) => {
     busy: false,
     stay: false,
     due: false,
-    background: new Set(),
+    background: new Map(),
     crons: 0,
     wakeUntil: 0,
     keepWarmMs: number('keepWarmHours', 6) * 60 * MIN,
@@ -555,8 +566,7 @@ export const register: Register = (on, options) => {
     const note = await write($, run, focus, false)
     const { path } = note
     if (path && (await inBb($))) {
-      const work = await working($, run)
-      if (work) return { text: run.text.kept(path) }
+      if (await scheduled($, run)) return { text: run.text.kept(path) }
       run.stay = false
       // Set before the reply is out, so that a quick next prompt waits for the clean context.
       const parked = new Promise<void>((resolve) => {
@@ -633,7 +643,7 @@ export const register: Register = (on, options) => {
     else {
       const { backgroundTaskId, taskId } = ((result as { result?: unknown }).result ?? {}) as { backgroundTaskId?: string; taskId?: string }
       const id = e.tool === 'Monitor' ? taskId : backgroundTaskId
-      if (id) run.background.add(id)
+      if (id) run.background.set(id, String((e as { description?: string }).description ?? '').slice(0, 100))
     }
     return result
   })
@@ -655,7 +665,7 @@ export const register: Register = (on, options) => {
         const path = (await $.store.get(key)) as string | undefined
         if (path && !e.command && !e.text.trimStart().startsWith('/')) {
           await $.store.delete(key)
-          prompt = { ...e, text: run.text.start(path, e.text) }
+          prompt = { ...e, text: e.origin.kind === 'task-notification' ? run.text.woke(path, e.text) : run.text.start(path, e.text) }
         }
       }
     } finally {
