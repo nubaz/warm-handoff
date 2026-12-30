@@ -439,6 +439,25 @@ test('without room above the window the third compaction goes ahead, and the ses
   expect(w.forks).toBe(1)
 })
 
+test('a session held back by its work is compacted at the largest size instead of growing on', async ($, on) => {
+  const w = world(on, { tokens: 370_000, agents: ['running'] })
+  for (let i = 0; i < 2; i++) await compact($)
+  expect((await compact($)).skip).toContain('clean context')
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(0)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('full, but kept: subagents at work')
+  w.tokens = 400_000
+  expect((await compact($)).messages?.length).toBe(1)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('compacted after all: context 400000')
+  // The work is done: now the session moves.
+  w.tokens = 60_000
+  w.agents = []
+  await turn($, w)
+  await settle(w)
+  expect(w.forks).toBe(1)
+})
+
 test('/compact typed by the person always runs', async ($, on) => {
   world(on, { tokens: 390_000 })
   for (let i = 0; i < 4; i++) expect((await compact($, 'manual')).messages?.length).toBe(1)

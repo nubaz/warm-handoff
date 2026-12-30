@@ -66,6 +66,8 @@ interface Run {
   leadMs: number
   maxLimitPercent: number
   compactions: number
+  /** A due compaction is put off only below this size. */
+  maxTokens: number
   skipFolders: string[]
   /** Folders whose sessions get a note at any size. */
   anySizeFolders: string[]
@@ -346,8 +348,11 @@ async function announce($: Engine, run: Run, path: string): Promise<void> {
 async function leaving($: Engine, run: Run): Promise<boolean> {
   if (run.stay || (await readCount($)) < run.compactions || (await unwanted($, run))) return false
   const { tokens, window } = (await $.session.usage()).context
-  // The turn under way has to fit above the compaction window; where the model has no room for it, compact after all.
-  return (tokens ?? 0) < ROOM * window
+  // The turn under way has to fit above the compaction window. Where the model has no room for it, or where a long turn
+  // or background work holds the session back while it grows, compact after all: every step reads the whole context.
+  if ((tokens ?? 0) < Math.min(run.maxTokens, ROOM * window)) return true
+  await trace($, `compacted after all: context ${tokens}`)
+  return false
 }
 
 /** A turn ended in a session whose time is up: the note is written now, while the cache is warm. */
@@ -355,12 +360,14 @@ async function leaveWhenFull($: Engine, run: Run): Promise<void> {
   if (run.inTurn) return
   const count = await readCount($)
   // Past the allowed count, a compaction went ahead for want of room.
-  if (run.stay || (!run.due && count <= run.compactions) || (await unwanted($, run))) return
+  if (run.stay || (!run.due && count <= run.compactions)) return
   // A clean context would cut off work still running; the turn that takes its results asks again.
-  if (await working($, run)) return
+  const held = (await unwanted($, run)) ?? (await working($, run))
+  if (held) return trace($, `full, but kept: ${held}`)
   const turn = run.turn
   const note = await write($, run, '', true)
-  if (!note.path || run.turn !== turn) return
+  if (!note.path) return trace($, `full, but kept: ${note.says}`)
+  if (run.turn !== turn) return trace($, 'full, but kept: a new turn began')
   if (await inBb($)) return park($, run, note.path, 'full', turn)
   $.ui.log(run.text.full(count))
 }
@@ -509,6 +516,7 @@ export const register: Register = (on, options) => {
     leadMs: number('leadMinutes', 6) * MIN,
     maxLimitPercent: number('maxLimitPercent', 95),
     compactions: number('compactions', 2),
+    maxTokens: number('maxTokens', 400_000),
     skipFolders: folders('skipFolders'),
     anySizeFolders: folders('anySizeFolders'),
     notify: options.notify !== false,

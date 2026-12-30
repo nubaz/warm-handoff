@@ -80,6 +80,7 @@ Set them under `pluginConfigs` → `warm-handoff@skills-dir` → `options`.
 | `minTokens` | `50000` | Smaller sessions get no automatic note |
 | `leadMinutes` | `6` | How long before the cache expires the note is written |
 | `compactions` | `2` | Compactions a session may have before it moves to a clean context |
+| `maxTokens` | `400000` | A due compaction is put off only below this size. A session that cannot move yet, because its turn is long or work is running, is compacted instead of growing on |
 | `keepWarmHours` | `6` | How long the cache is kept warm for work still running |
 | `maxLimitPercent` | `95` | No automatic notes once the 5-hour limit is this full |
 | `skipFolders` | empty | Comma-separated folders without automatic notes |
