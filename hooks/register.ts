@@ -99,7 +99,7 @@ interface Run {
   turn: number
 }
 
-type Written = { path: string; says: string } | { path: null; says: string }
+type Written = { path: string; says: string; spent: string } | { path: null; says: string }
 
 const markKey = (session: string) => `s:${session}`
 const nextKey = (session: string) => `n:${session}`
@@ -241,7 +241,7 @@ async function due($: Engine, run: Run): Promise<void> {
   }
   if (!(await inBb($))) return announce($, run, note.path)
   // bb stops an agent's process within minutes of an hour's silence, and a timer dies with it: move now or never.
-  await park($, run, note.path, 'idle', turn)
+  await park($, run, note.path, 'idle', turn, note.spent)
 }
 
 function rearm($: Engine, run: Run): void {
@@ -277,7 +277,7 @@ async function keepWarm($: Engine, run: Run, turn: number): Promise<void> {
  * waits, and the next prompt, whoever sends it, starts from the note. A full session was
  * in the middle of its work, so there the work goes on by itself.
  */
-async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | 'full', turn: number): Promise<void> {
+async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | 'full', turn: number, spent = ''): Promise<void> {
   let done = () => {}
   run.parking = new Promise((resolve) => (done = resolve))
   try {
@@ -297,7 +297,7 @@ async function park($: Engine, run: Run, path: string, why: 'idle' | 'asked' | '
       done()
       await sent
     } else if (!quiet && run.waiting === 0 && !run.inTurn && run.turn === now) {
-      await $.command.run({ command: NOTICE, args: run.text.parked(path, true) })
+      await $.command.run({ command: NOTICE, args: run.text.parked(path, true, spent) })
     }
     // Last and beside the rest: nobody waits for a title.
     void markTitle($, run)
@@ -475,7 +475,8 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     const expiresAt = (await coldAt($, run)) || before.promptCache?.expiresAt || at
     const mark: Mark = { path, writtenAt: at, expiresAt, tokens: before.context.tokens ?? 0, full }
     if (run.turn === turn) await $.store.set(markKey(session), mark)
-    return { path, says: run.text.written(path, read, wrote, out) }
+    const spent = await spentOn($, run, reply.usage)
+    return { path, says: `${run.text.written(path, read, wrote, out)}${spent && `\n${spent}`}`, spent }
   } finally {
     run.busy = false
   }
@@ -488,17 +489,39 @@ async function logSpend($: Engine, home: string, session: string, model: string,
   await $.fs.write(file, `${old}${JSON.stringify(row)}\n`)
 }
 
-/** What a cold send takes of the 5-hour limit, where limit-watch has measured it; empty elsewhere. */
-async function shareOf($: Engine, run: Run, tokens: number): Promise<string> {
+/** What a million tokens of each kind take of the limit that binds on this plan, in percent. */
+interface Rates {
+  window: 'h5' | 'd7'
+  clean_start?: number | null
+  percent_per_mtok: Record<string, { in: number; cw5m: number; cw1h: number; cr: number; out: number }>
+}
+
+/** Measured by limit-watch. Null where it does not run, and then no line names a share. */
+async function ratesOf($: Engine): Promise<{ rates: Rates; mine: Rates['percent_per_mtok'][string] } | null> {
   try {
     const home = (await $.env.get('HOME')) ?? ''
-    const rates = JSON.parse((await $.fs.read(`${home}/.claude/state/limit-watch/rates.json`)) as string)
-    const model = ((await $.session.model()) ?? '').replace(/\[.*$/, '')
-    const rate = rates.percent_per_mtok_cold_write[model]?.h5
-    return typeof rate === 'number' ? run.text.share(((tokens / 1e6) * rate).toFixed(1)) : ''
+    const rates = JSON.parse((await $.fs.read(`${home}/.claude/state/limit-watch/percent.json`)) as string) as Rates
+    const mine = rates.percent_per_mtok[((await $.session.model()) ?? '').replace(/\[.*$/, '')]
+    return mine ? { rates, mine } : null
   } catch {
-    return ''
+    return null
   }
+}
+
+/** What a cold send takes of the limit. */
+async function shareOf($: Engine, run: Run, tokens: number): Promise<string> {
+  const known = await ratesOf($)
+  return known ? run.text.share((tokens / 1e6) * known.mine.cw1h, known.rates.window === 'd7', known.rates.clean_start ?? null) : ''
+}
+
+/** What the note just written took of the limit, beside the cold send it saves. */
+async function spentOn($: Engine, run: Run, usage: ModelForkResult['usage']): Promise<string> {
+  const known = await ratesOf($)
+  if (!known) return ''
+  const { cache_read_input_tokens: read, cache_creation_input_tokens: wrote, input_tokens: fresh, output_tokens: out } = usage
+  const { mine, rates } = known
+  const note = (read * mine.cr + wrote * mine.cw1h + fresh * mine.in + out * mine.out) / 1e6
+  return run.text.spent(note, ((read + wrote + fresh) / 1e6) * mine.cw1h, rates.window === 'd7')
 }
 
 /** A clean context in the same window, started from the note and the message that was about to be sent, if any. */
@@ -575,7 +598,7 @@ export const register: Register = (on, options) => {
       })
       run.parking = parked
       void parked.then(() => run.parking === parked && (run.parking = null))
-      return { text: run.text.parked(path, false) }
+      return { text: run.text.parked(path, false, note.spent) }
     }
     if (path) {
       const answer = await $.ui.ask(run.text.openNow, { header: run.text.header, options: [run.text.clean, run.text.remain] }).catch(() => null)

@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { coldFacts, EVENT_TYPES, lastCacheRead, reasonText, sessionOf, type Row } from "./cold.ts";
+import { coldFacts, EVENT_TYPES, lastCacheRead, reasonText, sessionOf, shareOf, type Row } from "./cold.ts";
 
 const RECHECK_MS = 30_000;
 
@@ -90,7 +90,8 @@ export default function plugin(bb: BbPluginApi) {
       );
       if (!waiting) bb.log.info(`asked: ${ctx.thread.id}, ${facts.tokens} tokens, idle ${Math.round(facts.idleMs / 60_000)} min`);
       // After /clear the recheck finds nothing to pay for and lets the message go.
-      return { action: "wait", reason: reasonText(facts, language), recheckAt: Date.now() + RECHECK_MS };
+      const rates = await readFile(join(CLAUDE, "state/limit-watch/percent.json"), "utf8").catch(() => "");
+      return { action: "wait", reason: reasonText(facts, language, shareOf(rates, facts.model, facts.tokens)), recheckAt: Date.now() + RECHECK_MS };
     } catch (error) {
       // A fault here must never hold back a message.
       bb.log.warn(`check failed, message sent: ${String(error)}`);

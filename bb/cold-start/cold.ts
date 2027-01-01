@@ -11,6 +11,8 @@ export interface Facts {
   tokens: number;
   /** Time since the last request, in ms. */
   idleMs: number;
+  /** The model that read them last, where bb recorded it. */
+  model?: string;
 }
 
 export const EVENT_TYPES = [
@@ -62,17 +64,30 @@ export function coldFacts(rows: Row[], now: number, minTokens: number, warmAt = 
   const life = Number(request.data.tokenUsage?.promptCacheTtlMs ?? HOUR);
   const idleMs = now - Math.max(request.createdAt, warmAt);
   const tokens = tokensOf(size.data);
-  return idleMs > life && tokens >= minTokens ? { tokens, idleMs } : null;
+  const model = size.data.contextWindowUsage?.snapshot?.model;
+  return idleMs > life && tokens >= minTokens ? { tokens, idleMs, ...(model && { model }) } : null;
 }
 
-export function reasonText({ tokens, idleMs }: Facts, language: string): string {
+/** What sending `tokens` again takes of the limit, from limit-watch's percent.json. Null where it does not run. */
+export function shareOf(file: string, model: unknown, tokens: number): { percent: number; weekly: boolean } | null {
+  try {
+    const { window, percent_per_mtok: rates } = JSON.parse(file);
+    const percent = (tokens / 1e6) * rates[String(model).replace(/\[.*$/, "")].cw1h;
+    return percent > 0 ? { percent, weekly: window === "d7" } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function reasonText({ tokens, idleMs }: Facts, language: string, share: ReturnType<typeof shareOf> = null): string {
+  const percent = share ? share.percent.toFixed(share.percent >= 1 ? 1 : share.percent >= 0.1 ? 2 : 3) : "";
   const minutes = Math.floor(idleMs / 60_000);
   const [days, hours, rest] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60];
   const thousands = Math.round(tokens / 1000);
   if (language === "ru") {
     const idle = days ? `${days} д ${hours} ч` : `${hours} ч ${rest} мин`;
-    return `Чат остыл (${idle} без работы): отправка заново прочитает ${thousands} тыс. токенов. Send now: всё равно отправить. Дешевле: напишите /clear, и через полминуты сообщение само уйдёт в чистый чат.`;
+    return `Чат остыл (${idle} без работы): отправка заново прочитает ${thousands} тыс. токенов${share ? `, это около ${percent.replace(".", ",")}% ${share.weekly ? "недельного" : "пятичасового"} лимита` : ""}. Send now: всё равно отправить. Дешевле: напишите /clear, и через полминуты сообщение само уйдёт в чистый чат.`;
   }
   const idle = days ? `${days} d ${hours} h` : `${hours} h ${rest} min`;
-  return `This chat is cold (idle for ${idle}): sending reads ${thousands}k tokens again. Send now: send anyway. Cheaper: write /clear, and within half a minute this message goes out by itself into the clean chat.`;
+  return `This chat is cold (idle for ${idle}): sending reads ${thousands}k tokens again${share ? `, about ${percent}% of the ${share.weekly ? "weekly" : "5-hour"} limit` : ""}. Send now: send anyway. Cheaper: write /clear, and within half a minute this message goes out by itself into the clean chat.`;
 }

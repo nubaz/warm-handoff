@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { coldFacts, lastCacheRead, reasonText, sessionOf, type Row } from "./cold.ts";
+import { coldFacts, lastCacheRead, reasonText, sessionOf, shareOf, type Row } from "./cold.ts";
 import plugin from "./server.ts";
 
 const NOW = 1_800_000_000_000;
@@ -49,6 +49,15 @@ test("reads the plain shape of the size too", () => {
 test("the text names the size and the idle time", () => {
   assert.match(reasonText({ tokens: 171_400, idleMs: 130 * MIN }, "ru"), /2 ч 10 мин.*171 тыс/);
   assert.match(reasonText({ tokens: 171_400, idleMs: 3000 * MIN }, "en"), /2 d 2 h.*171k/);
+});
+
+test("the text names the share of the limit where it was measured", () => {
+  const rates = JSON.stringify({ window: "d7", percent_per_mtok: { "claude-opus-5-6": { cw1h: 0.25 } } });
+  const sized = { ...size(0, 90 * MIN), data: { contextWindowUsage: { snapshot: { usedTokens: 200_000, model: "claude-opus-5-6[1m]" } } } };
+  const facts = coldFacts([sized, request(90 * MIN)], NOW, 50_000)!;
+  assert.match(reasonText(facts, "ru", shareOf(rates, facts.model, facts.tokens)), /200 тыс\. токенов, это около 0,050% недельного лимита\. Send now/);
+  assert.match(reasonText(facts, "en", shareOf(rates.replace("d7", "h5"), facts.model, facts.tokens)), /about 0\.050% of the 5-hour limit/);
+  for (const share of [shareOf("", facts.model, 1), shareOf(rates, undefined, 200_000), shareOf(rates, "other", 200_000)]) assert.equal(share, null);
 });
 
 async function decide(ctx: object, list?: () => never) {

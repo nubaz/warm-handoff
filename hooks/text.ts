@@ -63,6 +63,10 @@ ${earlier}
 /** Sent only to read the cache; the answer is thrown away. */
 export const KEEP_WARM = 'Do not continue the task and do not call tools. Answer with the single word: ok'
 
+/** A share of a limit: small ones keep their first digits. */
+const digits = (percent: number) => percent.toFixed(percent >= 1 ? 1 : percent >= 0.1 ? 2 : 3)
+const comma = (percent: number) => digits(percent).replace('.', ',')
+
 const EN = {
   command: 'Write a handoff note while the cache is warm; text after it says what the next session is for',
   busy: 'A note is already being written.',
@@ -80,7 +84,10 @@ const EN = {
   openNow: 'The note is written. Go on in a clean context now?',
   cold: (tokens: string, share: string, time: string) =>
     `The cache is cold: an answer here writes about ${tokens} tokens again${share}. There is a note from ${time}. Where to go on?`,
-  share: (percent: string) => `, about ${percent}% of the 5-hour limit`,
+  share: (percent: number, weekly: boolean, clean: number | null) =>
+    `, about ${digits(percent)}% of the ${weekly ? 'weekly' : '5-hour'} limit${clean ? ` (a clean start: about ${digits(clean)}%)` : ''}`,
+  spent: (note: number, cold: number, weekly: boolean) =>
+    `The note took ${digits(note)}% of the ${weekly ? 'weekly' : '5-hour'} limit. Going on in the cold conversation would take about ${digits(cold)}%.`,
   putOff: 'warm-handoff: the session moves to a clean context after this turn instead',
   full: (n: number) => `This session is full after ${n} compactions. A note is written, and your next message goes to a clean context. To stay: /warm-handoff stay`,
   moving: 'Going on in a clean context from the note.',
@@ -91,8 +98,8 @@ const EN = {
   start: (path: string, text: string) =>
     `Read ${path}: it is the handoff from the previous session. Read all of it, in parts if a tool cuts it short. Open the old conversation only if a particular detail is missing.\n\n${text ? `My message:\n${text}` : 'Go on from its next step. If that step waits for me, say in a few lines where things stand and what you need from me.'}`,
   notOpened: (why: string, path: string) => `The clean context did not open: ${why}. The note: ${path}`,
-  parked: (path: string, idle: boolean) =>
-    `${idle ? 'This thread was idle for almost an hour and its cache was about to go cold. ' : ''}The handoff is written: ${path}\n\nThe context of this thread is now clean, and nothing was started. To go on:\n- here: just write a message, the agent reads the handoff first;\n- in another thread: send "Read ${path} and go on."`,
+  parked: (path: string, idle: boolean, spent = '') =>
+    `${idle ? 'This thread was idle for almost an hour and its cache was about to go cold. ' : ''}The handoff is written: ${path}${spent && `\n${spent}`}\n\nThe context of this thread is now clean, and nothing was started. To go on:\n- here: just write a message, the agent reads the handoff first;\n- in another thread: send "Read ${path} and go on."`,
   kept: (path: string) =>
     `The handoff is written: ${path}\n\nThe context stays as it is, because a schedule set here is still due and would be lost. Call /warm-handoff again after it.\nFor another thread: "Read ${path} and go on."`,
   missed: 'The note missed the cache; automatic notes are off until this session restarts.',
@@ -114,7 +121,10 @@ const RU: typeof EN = {
   remain: 'Остаться здесь',
   openNow: 'Передача записана. Продолжить сейчас в чистом контексте?',
   cold: (tokens, share, time) => `Кэш остыл: ответ здесь заново запишет около ${tokens} токенов${share}. Есть передача от ${time}. Где продолжить?`,
-  share: (percent) => `, это около ${percent}% лимита 5h`,
+  share: (percent, weekly, clean) =>
+    `, это около ${comma(percent)}% ${weekly ? 'недельного' : 'пятичасового'} лимита${clean ? ` (чистый старт: около ${comma(clean)}%)` : ''}`,
+  spent: (note, cold, weekly) =>
+    `Передача взяла ${comma(note)}% ${weekly ? 'недельного' : 'пятичасового'} лимита. Продолжение в остывшем разговоре взяло бы около ${comma(cold)}%.`,
   putOff: 'warm-handoff: вместо сжатия сессия после этого ответа перейдёт в чистый контекст',
   full: (n) => `Сессия заполнена, сжатий уже было: ${n}. Передача записана, следующее сообщение уйдёт в чистый контекст. Остаться: /warm-handoff stay`,
   moving: 'Продолжаю в чистом контексте по передаче.',
@@ -125,8 +135,8 @@ const RU: typeof EN = {
   start: (path, text) =>
     `Прочитай ${path}: это передача из прошлой сессии. Прочитай её целиком, по частям, если инструмент её обрежет. Старый разговор открывай, только если не хватает конкретной детали.\n\n${text ? `Моё сообщение:\n${text}` : 'Продолжай со следующего шага. Если он ждёт меня, скажи в нескольких строках, на чём остановились и что нужно от меня.'}`,
   notOpened: (why, path) => `Чистый контекст не открылся: ${why}. Передача: ${path}`,
-  parked: (path, idle) =>
-    `${idle ? 'Тред простоял почти час, кэш вот-вот остыл бы. ' : ''}Передача записана: ${path}\n\nКонтекст этого треда теперь чистый, ничего не запущено. Как продолжить:\n- здесь: просто напиши сообщение, агент сначала прочитает передачу;\n- в другом треде: отправь туда «Прочитай ${path} и продолжай работу».`,
+  parked: (path, idle, spent = '') =>
+    `${idle ? 'Тред простоял почти час, кэш вот-вот остыл бы. ' : ''}Передача записана: ${path}${spent && `\n${spent}`}\n\nКонтекст этого треда теперь чистый, ничего не запущено. Как продолжить:\n- здесь: просто напиши сообщение, агент сначала прочитает передачу;\n- в другом треде: отправь туда «Прочитай ${path} и продолжай работу».`,
   kept: (path) =>
     `Передача записана: ${path}\n\nКонтекст оставлен как есть: здесь ещё ждёт запуск по расписанию, он бы потерялся. После него вызови /warm-handoff ещё раз.\nДля другого треда: «Прочитай ${path} и продолжай работу».`,
   missed: 'Передача не попала в кэш; автоматические передачи выключены, пока сессия не перезапустится.',

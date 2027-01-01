@@ -10,7 +10,8 @@ function world(on: On, opts: { title?: string; projects?: { id: string; name: st
   const submitted: string[] = []
   const commands: string[] = []
   const questions: string[] = []
-  const w = { clock, files, submitted, commands, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], gate: null as Promise<void> | null, processes: [] as string[][], prompts: [] as string[], forks: 0, expiresAt: 0 }
+  const args: string[] = []
+  const w = { clock, files, submitted, commands, args, questions, box: '', tokens: opts.tokens ?? 200_000, agents: opts.agents ?? [], logs: [] as string[], gate: null as Promise<void> | null, processes: [] as string[][], prompts: [] as string[], forks: 0, expiresAt: 0 }
   mock.store(on, {})
   on('fs.exists', ($, e) => ({ value: files.has(e.path) }))
   on('fs.read', ($, e) => ({ value: files.get(e.path) ?? '' }))
@@ -60,6 +61,7 @@ function world(on: On, opts: { title?: string; projects?: { id: string; name: st
   })
   on('command.run', ($, e) => {
     commands.push(e.command)
+    args.push(e.args ?? '')
     return {}
   })
   on('prompt.read', () => ({ value: { text: w.box, cursor: 0 } }) as never)
@@ -515,14 +517,36 @@ test('the command passes on what the next session is for, and opens it', async (
   expect(w.submitted.at(-1)).toContain('Go on from its next step')
 })
 
+const percent = (window: string) =>
+  JSON.stringify({ window, clean_start: 0.0043, percent_per_mtok: { 'claude-opus-5-5': { in: 0.125, cw5m: 0.156, cw1h: 0.25, cr: 0.00625, out: 0.625 } } })
+const PERCENT = '/h/.claude/state/limit-watch/percent.json'
+
 test('the cold question gives the share of the limit when it was measured', { options: { language: 'ru' } }, async ($, on) => {
   const w = world(on, { answer: 'Отправить сюда' })
-  w.files.set('/h/.claude/state/limit-watch/rates.json', JSON.stringify({ percent_per_mtok_cold_write: { 'claude-opus-5-5': { h5: 3 } } }))
+  w.files.set(PERCENT, percent('d7'))
   await turn($, w)
   await w.clock.advance(240 * MIN)
   await type($, 'ещё здесь')
-  expect(w.questions[0]).toContain('около 0.6% лимита 5h')
+  expect(w.questions[0]).toContain('% недельного лимита (чистый старт: около 0,004%)')
   expect(w.submitted).toEqual(['ещё здесь'])
+})
+
+test('a plan with a 5-hour limit has its share named', async ($, on) => {
+  const w = world(on, { answer: 'Send here' })
+  w.files.set(PERCENT, percent('h5'))
+  await turn($, w)
+  await w.clock.advance(240 * MIN)
+  await type($, 'still here')
+  expect(w.questions[0]).toContain('% of the 5-hour limit')
+})
+
+test('a thread parked after an idle hour says what its note took', { options: { language: 'ru' } }, async ($, on) => {
+  const w = world(on, { bb: true })
+  w.files.set(PERCENT, percent('d7'))
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  // 200,000 read, 600 written, 5 fresh and 900 answered, against 200,605 written cold.
+  expect(w.args.at(-1)).toContain('Передача взяла 0,002% недельного лимита. Продолжение в остывшем разговоре взяло бы около 0,050%.')
 })
 
 test('the next note in a bb thread brings the last one up to date', async ($, on) => {

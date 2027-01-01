@@ -107,6 +107,7 @@ The order and the missing length cap for what is new come from [ctx-handoff](htt
 - On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
 - If you expected a note and got none, `~/.claude/state/warm-handoff/trace.jsonl` says when the timer was set and why nothing was written.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.
+- The question about a cold session, the line of a parked bb thread and `bb/cold-start` name the cost as a share of your plan's limit only if `~/.claude/state/limit-watch/percent.json` exists: `{"window": "d7", "clean_start": 0.004, "percent_per_mtok": {"<model>": {"in": …, "cw5m": …, "cw1h": …, "cr": …, "out": …}}}`, percent per million tokens of each kind, `h5` or `d7` for the limit meant. The mod does not measure this itself.
 
 ## Cold chats in bb
 
