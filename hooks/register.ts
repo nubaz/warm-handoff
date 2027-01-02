@@ -21,6 +21,7 @@
  *          brings that note up to date in its own; the older files stay as backups.
  * Journal: ~/.claude/handoffs/journal/<project>.md, an entry with every note; only added to.
  * Threads: ~/.claude/state/warm-handoff/threads/<bb thread>, the path of its latest note.
+ * Chats:   ~/.claude/handoffs/chats/<bb thread>.md, its earlier histories (bb/fat_chats.py).
  * Spend:   ~/.claude/state/warm-handoff/<session id>.jsonl, in the transcript's
  *          shape, so a tool that counts tokens from transcripts can read it too.
  * Trace:   ~/.claude/state/warm-handoff/trace.jsonl: when the timer was set, and
@@ -479,11 +480,14 @@ async function write($: Engine, run: Run, focus: string, full: boolean): Promise
     const { note, entry } = splitJournal(reply.text)
     if (!note) return none('empty answer')
     const journal = await journalOf($, home, cwd)
-    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session}${earlier && earlier.path !== path ? `. Brings up to date: ${earlier.path}` : ''}. Whole history of the project, newest last: ${journal.file} -->\n\n${note}\n`)
+    const thread = await $.env.get('BB_THREAD_ID')
+    // Written by bb/fat_chats.py: what was said in this thread before its history moved to the archive.
+    const chapters = `${home}/.claude/handoffs/chats/${thread}.md`
+    const moved = thread && (await $.fs.exists(chapters)) ? `. Earlier chats of this thread, when what was discussed and where it is: ${chapters}` : ''
+    await $.fs.write(path, `<!-- session ${session}, ${new Date(at).toISOString()}, folder ${cwd}. Full transcript: claude --resume ${session}${earlier && earlier.path !== path ? `. Brings up to date: ${earlier.path}` : ''}. Whole history of the project, newest last: ${journal.file}${moved} -->\n\n${note}\n`)
     const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
     if (entry) await addToJournal($, journal.file, `\n## ${when} UTC · ${journal.from} · session ${session}\n\n${entry}\n\nNote: ${path}`).catch((error) => trace($, `journal: ${String(error)}`))
     else await trace($, 'journal: the answer held no entry')
-    const thread = await $.env.get('BB_THREAD_ID')
     if (thread) await $.fs.write(threadFile(home, thread), `${path}\n`).catch(() => null)
     // The fork read the cache, which keeps it alive for another hour.
     const expiresAt = (await coldAt($, run)) || before.promptCache?.expiresAt || at

@@ -1,0 +1,12 @@
+[Unit]
+Description=Start bb threads over whose history has grown fat, and keep that history in the archive
+
+[Service]
+Type=oneshot
+# bb, node and zstd must be on this path; adjust it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Megabytes of events; en or ru; the folder with the texts of all chats, empty when there is none.
+Environment=FAT_CHATS_MB=40 FAT_CHATS_LANGUAGE=en FAT_CHATS_TEXTS=
+ExecStart=/usr/bin/python3 %h/projects/warm-handoff-repo/bb/fat_chats.py $FAT_CHATS_ARGS
+TimeoutStartSec=3600
+Nice=10

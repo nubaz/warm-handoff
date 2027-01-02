@@ -1,0 +1,9 @@
+[Unit]
+Description=At night, every 20 minutes: look for bb threads with a fat history
+
+[Timer]
+# Bringing a history back makes bb stutter for a few minutes, so only while nobody is there.
+OnCalendar=*-*-* 02..06:07/20:00
+
+[Install]
+WantedBy=timers.target

@@ -105,6 +105,7 @@ The order and the missing length cap for what is new come from [ctx-handoff](htt
 - If the model has no room above the compaction window (as on a 200,000-token model), the third compaction goes ahead and the move follows it.
 - Images can't be carried over. A message with an attachment goes to the old session.
 - bb restarts a whole project when the shared skills in `~/.bb/skills` or the shell environment change, and the timers of silent sessions die with it. `bb/rescue.py`, run every minute by a systemd timer, finds a session of 56 to 58.7 idle minutes without a note, wakes it with one short message and sends `/warm-handoff` (seen on 2026-12-26, tested live on a killed session).
+- A context cleared in place leaves the thread's events in bb, and they only grow: one of our threads reached 95 MB in nine days and took 6.7 s to open from a cold disk. `bb/fat_chats.py`, run at night by a systemd timer, starts such a thread over (from 40 MB, `FAT_CHATS_MB`). It waits until the thread rests, has no background work, queue, open question or schedule, and its note is up to date. The thread keeps its ID, so its children, automations and scripts go on; its first message now points to the note. The old history becomes an archived thread "<title> (1)", then (2), compared event by event. `~/.claude/handoffs/chats/<thread id>.md` lists all of them: when what was discussed and where its text is, and every later note names that file. The saved file of each move is kept for 30 days. It rewrites bb's own thread file (version 1, bb 0.52) and stops at any other version. To move one thread now: `python3 bb/fat_chats.py --only <thread id> --now`; `--dry-run` only says what it would do. Child threads and other agents than Claude Code are left alone.
 - On a five-minute cache the note was not read from the cache in our test, so those sessions are skipped.
 - If you expected a note and got none, `~/.claude/state/warm-handoff/trace.jsonl` says when the timer was set and why nothing was written.
 - The spend is logged to `~/.claude/state/warm-handoff/`, because forked requests appear in no transcript.
@@ -123,7 +124,7 @@ For an agent that passes messages on, `bb cold-start fresh <thread>` clears such
 
 ## Tests
 
-The plugin: `cd bb/cold-start && npm install && npm test`. The mod:
+The scripts: `python3 tests/test_rescue.py` and `python3 tests/test_fat_chats.py`. The plugin: `cd bb/cold-start && npm install && npm test`. The mod:
 
 ```sh
 claude plugin test .

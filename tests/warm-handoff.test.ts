@@ -616,6 +616,17 @@ test('the next note in a bb thread brings the last one up to date', async ($, on
   expect(w.files.get('/h/.claude/state/warm-handoff/threads/thr_1')).toBe(`${NOTE}\n`)
 })
 
+test('the note names the earlier chats of a thread whose history was moved', async ($, on) => {
+  const w = world(on, { bb: true })
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.files.get(NOTE)).not.toContain('Earlier chats')
+  w.files.set('/h/.claude/handoffs/chats/thr_1.md', '# Earlier chats')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.files.get(NOTE)).toContain('where it is: /h/.claude/handoffs/chats/thr_1.md -->')
+})
+
 test('a session handed a note by its first message brings that one up to date', async ($, on) => {
   const w = world(on)
   w.files.set('/x/handoffs/warm-s0.md', 'the old one')
