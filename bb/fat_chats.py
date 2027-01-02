@@ -128,9 +128,9 @@ def fresh(db, thread, note):
 
 
 def sessions_of(db, thread):
-    """(session, first, last, messages taken)"""
+    """(session, first, last, whether anything was asked or done in it). Work can go on in a session that never took a message."""
     return db.execute(
-        "select provider_thread_id, min(created_at), max(created_at), sum(type='turn/input/accepted') from events"
+        "select provider_thread_id, min(created_at), max(created_at), sum(type in ('turn/input/accepted', 'item/completed')) from events"
         " where thread_id=? and provider_thread_id is not null group by 1 order by 2", (thread,)).fetchall()
 
 

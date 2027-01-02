@@ -127,6 +127,14 @@ class FatChats(unittest.TestCase):
         self.assertEqual(json.loads((f.STATE / "fat-chats.json").read_text()), {})
         self.assertEqual([p.name for p in (f.HANDOFFS / "chats").glob("*.zst")], ["thr_a-1.zst"])
 
+    def test_the_chapters_name_a_session_that_only_worked_on(self):
+        add = lambda session, kind, n: self.db.execute("insert into events values (?, 'thr_a', ?, ?, ?, '{}', ?)", (f"evt_{session}", session, n, kind, self.now))
+        add("s-worked", "item/completed", 9001)
+        add("s-empty", "thread/identity", 9002)
+        text = f.chapter(1, "Radar", "thr_copy", 1, f.sessions_of(self.db, "thr_a"))
+        self.assertIn("claude --resume s-worked", text)
+        self.assertNotIn("s-empty", text)
+
     def test_the_second_time_adds_a_chapter(self):
         self.run_pass()
         self.db.execute("delete from threads where id='thr_a'")
