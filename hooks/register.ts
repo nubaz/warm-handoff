@@ -105,6 +105,7 @@ const markKey = (session: string) => `s:${session}`
 const nextKey = (session: string) => `n:${session}`
 const countKey = (session: string) => `c:${session}`
 const baseKey = (session: string) => `b:${session}`
+const toldKey = (session: string) => `p:${session}`
 /** A first message that hands a note over, as the mod's own lines word it. */
 const HANDED = /^\s*(?:Read|Прочитай)(?: all of)? (\/\S+\/handoffs\/warm-[\w-]+\.md)/
 const notePath = (home: string, session: string) => `${home}/.claude/handoffs/warm-${session}.md`
@@ -209,7 +210,7 @@ async function due($: Engine, run: Run): Promise<void> {
   // The machine slept through the moment: the cache is gone, and a note now would cost what it is meant to save.
   if (left < TOO_LATE_MS) return trace($, `too late: ${Math.round(left / 1000)} s left`)
   if (left > run.leadMs + MIN / 2) return arm($, run)
-  const why = await unwanted($, run)
+  const why = (await unwanted($, run)) ?? ((await oneErrand($, run)) ? 'a child thread with one task' : null)
   if (why) return trace($, `not wanted: ${why}`)
   const turn = run.turn
   const old = await readMark($)
@@ -324,6 +325,19 @@ async function isChild($: Engine): Promise<boolean> {
   // Unknown counts as a child: a missing line costs less than waking a parent.
   const thread = await bbThread($)
   return !thread || Boolean(thread.parentThreadId)
+}
+
+/**
+ * A child thread in bb that was told one thing and did it: its parent has the answer, and hardly anyone comes back.
+ * Of 165 notes written for such threads two were used. A folder in `anySizeFolders` still gets its note.
+ */
+async function oneErrand($: Engine, run: Run): Promise<boolean> {
+  const id = await $.env.get('BB_THREAD_ID')
+  if (!id || inside(await $.session.cwd(), run.anySizeFolders)) return false
+  const told = (await $.store.get(toldKey(await $.session.id()))) as number | undefined
+  // Not counted means not known. A thread that moved to a clean context before has had more than one message.
+  if (told !== 1 || (await $.fs.exists(threadFile((await $.env.get('HOME')) ?? '', id)))) return false
+  return Boolean((await bbThread($))?.parentThreadId)
 }
 
 async function bbThread($: Engine): Promise<{ id: string; title?: string | null; parentThreadId?: string | null; projectId?: string | null } | null> {
@@ -675,6 +689,12 @@ export const register: Register = (on, options) => {
     if (e.origin.kind === 'task-notification') finished(run, e.text)
     const handed = run.turn === 0 ? HANDED.exec(e.text)?.[1] : undefined
     if (handed) await $.store.set(baseKey(await $.session.id()), handed)
+    if (e.origin.kind !== 'task-notification') {
+      const key = toldKey(await $.session.id())
+      // A conversation that is long before its first counted message had others before it.
+      const before = ((await $.store.get(key)) as number | undefined) ?? (((await $.session.usage()).context.tokens ?? 0) >= run.minTokens ? 1 : 0)
+      await $.store.set(key, before + 1)
+    }
     // Counted from the first moment, so that a clear is not decided while this message is on its way.
     run.waiting += 1
     let prompt: typeof e | null = null

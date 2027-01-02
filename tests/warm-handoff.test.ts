@@ -171,6 +171,61 @@ test('a child thread in bb is parked without a word, so its parent is not woken'
   expect(w.submitted).toEqual([])
 })
 
+test('a child thread in bb that was told one thing gets no note, a second message brings it back', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_p' })
+  w.tokens = 0
+  await type($, 'do this')
+  w.tokens = 200_000
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(0)
+  expect(w.files.get('/h/.claude/state/warm-handoff/trace.jsonl')).toContain('a child thread with one task')
+  await type($, 'and this')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(1)
+})
+
+test('a result of background work is not a second message to a child thread', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_p' })
+  w.tokens = 0
+  await type($, 'do this')
+  w.tokens = 200_000
+  await $.prompt.submit({ text: '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(0)
+})
+
+test('a thread of its own in bb gets its note after one message', async ($, on) => {
+  const w = world(on, { bb: true })
+  w.tokens = 0
+  await type($, 'do this')
+  w.tokens = 200_000
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(1)
+})
+
+test('a child thread that was handed off before gets its next note', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_p' })
+  w.files.set('/h/.claude/state/warm-handoff/threads/thr_1', '/h/.claude/handoffs/warm-s0.md\n')
+  w.tokens = 0
+  await type($, 'do this')
+  w.tokens = 200_000
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(1)
+})
+
+test('a child thread already long before its first counted message gets its note', async ($, on) => {
+  const w = world(on, { bb: true, parent: 'thr_p' })
+  await type($, 'and this')
+  await turn($, w)
+  await w.clock.advance(55 * MIN)
+  expect(w.forks).toBe(1)
+})
+
 test('in bb the title of a handed off thread is marked, once, for a child thread too', async ($, on) => {
   const w = world(on, { bb: true, parent: 'thr_0' })
   await turn($, w)

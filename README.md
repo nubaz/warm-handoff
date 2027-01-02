@@ -22,6 +22,7 @@ In the bb cockpit a mod's questions are not shown, so there it works by itself i
 
 - After an idle hour or on `/warm-handoff`, the context is cleared once the note is written. Nothing is started; your next message starts from the note. The thread shows a line that says so, if the companion mod `warm-handoff-notice` is linked (see Install). A child thread stays silent after an idle hour, because a finished turn would wake its parent.
 - In place of the third compaction, the work goes on in the clean context without waiting for you. The agent is told that the mod sent this message and that the note gives no new approval, so an open question still waits for you.
+- A child thread that was given one message gets no automatic note: its parent already has the answer. Of 165 such notes two were used. From the second message on it gets one like any other thread.
 - A thread that was handed off gets ♻️ before its title, so the sidebar shows it, child threads included.
 - `/warm-handoff stay` holds all of this back.
 
